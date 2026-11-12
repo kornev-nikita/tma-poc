@@ -62,7 +62,7 @@
 <body>
 <main>
   <h1>Запись встречи</h1>
-  <p class="sub" id="sub">Куски по минуте уходят в «cld: meet», Claude на Маке расшифровывает</p>
+  <p class="sub" id="sub">Записывай без агента · разберём встречу, когда будет время</p>
 
   <div class="rec">
     <button id="btn">Начать</button>
@@ -80,9 +80,10 @@
   <div class="row"><span class="dot" id="dNet"></span><span id="tNet">связь с Telegram: не проверялась</span></div>
 
   <div class="note">
-    <input id="noteText" placeholder="Написать Claude по ходу встречи" enterkeyhint="send">
+    <input id="noteText" placeholder="Написать агенту по ходу встречи" enterkeyhint="send">
     <button class="small" id="noteBtn">→</button>
   </div>
+  <p class="hint" id="noteStatus">Сообщение сохранится с таймкодом, даже если агент не подключён</p>
 
   <ul id="log"></ul>
 
@@ -147,30 +148,71 @@
     $('barFill').style.width = frac == null ? '0' : Math.round(frac * 100) + '%';
   }
   function barUpdate(frac) {
-    const docs = queue.filter(q => q.blob).length;
+    const docs = queue.filter(q => q.blob && q.kind !== 'note-document').length;
     if (!queue.length) {
       if (!rec && finalPending) { finalPending = false; bar('Всё отправлено — можно закрывать', 'done'); barTimer = setTimeout(() => { $('bar').className = ''; }, 7000); }
       else if (rec) $('bar').className = '';
       return;
     }
-    if (!rec) bar(`${failing ? 'Нет связи — ' : ''}Отправляю ${docs > 1 ? 'куски: ' + docs : 'последний кусок'}${frac != null ? ' — ' + Math.round(frac * 100) + ' %' : ''}, не закрывай страницу`, failing ? 'err' : '', frac);
+    if (!rec) bar(`${failing ? 'Нет связи — ' : ''}Отправляю ${docs ? (docs > 1 ? 'куски: ' + docs : 'последний кусок') : 'сообщения'}${frac != null ? ' — ' + Math.round(frac * 100) + ' %' : ''}, не закрывай страницу`, failing ? 'err' : '', frac);
     else if (failing || docs > 1) bar(`Нет связи — ждут отправки: ${docs}, отправлю, когда появится`, 'err');
   }
 
   function enqueue(item) { queue.push(item); $('sQueue').textContent = queue.length; barUpdate(); pump(); }
+  // Only text notes need durable storage here. Audio still requires an open page until uploaded.
+  // A rejected write must leave the user's text in the input instead of reporting a false success.
+  function readNotes() {
+    const notes = JSON.parse(localStorage.getItem('meetrec.notes.v1') || '[]');
+    if (!Array.isArray(notes)) throw new Error('журнал сообщений повреждён');
+    return notes;
+  }
+  function writeNotes(notes) {
+    const raw = JSON.stringify(notes);
+    localStorage.setItem('meetrec.notes.v1', raw);
+    if (localStorage.getItem('meetrec.notes.v1') !== raw) throw new Error('не удалось проверить сохранение');
+  }
+  const uid = () => crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
+  function noteMessage(n) {
+    const s = n.offset_ms == null ? null : Math.floor(n.offset_ms / 1000);
+    const at = s == null ? 'вне записи' : `+${pad(Math.floor(s/3600))}:${pad(Math.floor(s/60)%60)}:${pad(s%60)}`;
+    const {text, delivery, delivered_at, telegram_message_id, ...meta} = n;
+    return `✍ ${n.meeting_id || 'вне записи'} · ${at}\n${text}\n\nMEETREC_META_V1 ${JSON.stringify(meta)}`;
+  }
+  function enqueueNote(n) {
+    const text = noteMessage(n);
+    if (text.length <= 4096) enqueue({ text, note_id: n.note_id, chat: n.chat_id });
+    else enqueue({ blob: new Blob([JSON.stringify(n)], {type:'application/json'}),
+      name:`meetnote_${n.note_id}.json`, caption:text.split('\n')[0]+'\nДлинное сообщение агенту',
+      kind:'note-document', note_id:n.note_id, chat:n.chat_id });
+  }
+  function deliveredNote(id, messageId) {
+    const notes = readNotes(), n = notes.find(n => n.note_id === id);
+    if (!n) throw new Error('не найдено сохранённое сообщение');
+    n.delivery = 'telegram'; n.delivered_at = new Date().toISOString(); n.telegram_message_id = messageId;
+    writeNotes(notes);
+    $('noteStatus').textContent = 'Сохранено на устройстве и доставлено в «cld: meet» · разбор агентом — отдельно';
+  }
   async function pump() {
     if (sending) return; sending = true;
     let wait = 3000;
     while (queue.length) {
       const it = queue[0], f = new FormData();
-      f.append('chat_id', cfg().chat); f.append('disable_notification', 'true');
+      f.append('chat_id', it.chat || cfg().chat); f.append('disable_notification', 'true');
       try {
-        if (it.blob) { f.append('caption', it.caption); f.append('document', it.blob, it.name); await api('sendDocument', f, barUpdate); }
-        else { f.append('text', it.text); await api('sendMessage', f); }
-        queue.shift(); sent += it.blob ? 1 : 0; wait = 3000; failing = false;
+        if (it.blob) {
+          f.append('caption', it.caption); f.append('document', it.blob, it.name);
+          const result = await api('sendDocument', f, barUpdate);
+          if (it.note_id) deliveredNote(it.note_id, result.message_id);
+        }
+        else {
+          f.append('text', it.text);
+          const result = await api('sendMessage', f);
+          if (it.note_id) deliveredNote(it.note_id, result.message_id);
+        }
+        queue.shift(); sent += it.blob && it.kind !== 'note-document' ? 1 : 0; wait = 3000; failing = false;
         $('sSent').textContent = sent; $('sQueue').textContent = queue.length;
         setDot('dNet', 'tNet', 'ok', `связь с Telegram: ок, последнее — ${hms(new Date())}`);
-        if (it.blob) log(`кусок ${it.part} отправлен (${Math.round(it.blob.size / 1024)} КБ)`);
+        if (it.blob && it.kind !== 'note-document') log(`кусок ${it.part} отправлен (${Math.round(it.blob.size / 1024)} КБ)`);
         barUpdate();
       } catch (e) {
         failing = true; barUpdate();
@@ -221,21 +263,22 @@
   window.addEventListener('beforeunload', e => { if (rec || queue.length) { e.preventDefault(); e.returnValue = ''; } });
 
   // Запись: один поток микрофона, куски — новым MediaRecorder на каждый, старый останавливается сразу после старта нового
-  let stream = null, rec = null, meetId = '', part = 0, t0 = 0, tick = 0, rot = 0, ac = null;
+  let stream = null, rec = null, meetId = '', part = 0, t0 = 0, mono0 = 0, tick = 0, rot = 0, ac = null;
   const SEP = '— — — — — — — — — — — — — —';
   const mime = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
   const ext = mime.includes('mp4') ? 'm4a' : 'webm';
 
   function recorder() {
     const r = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 64000 } : undefined);
-    const n = ++part, started = new Date(), bufs = [];
+    const n = ++part, started = new Date(), id = meetId, base = mono0, startOffset = Math.max(0, Math.round(performance.now()-base)), bufs = [];
     r.ondataavailable = e => { if (e.data && e.data.size) bufs.push(e.data); };
     r.onstop = () => {
       const blob = new Blob(bufs, { type: r.mimeType || mime });
-      enqueue({ blob, part: n, name: `${meetId}_p${pad(n)}.${ext}`, caption: `${meetId} · кусок ${n} · ${hms(started)}–${hms(new Date())}` });
+      const endOffset = Math.max(startOffset, Math.round(performance.now()-base));
+      enqueue({ blob, part: n, name: `${id}_p${pad(n)}.${ext}`, caption: `${id} · кусок ${n} · ${hms(started)}–${hms(new Date())}\nMEETREC_CHUNK_V1 ${JSON.stringify({schema:1,meeting_id:id,start_ms:startOffset,end_ms:endOffset})}` });
       if (r.final) {
         finalPending = true;
-        enqueue({ text: `⏹ ${meetId} — запись закончена, кусков: ${n}` });
+        enqueue({ text: `⏹ ${id} — запись закончена, кусков: ${n}` });
         enqueue({ text: SEP });  // разделитель записей в чате (Никита 28.10.2026: «отделяй в чате разные записи разделителем»)
       }
     };
@@ -256,7 +299,7 @@
       bar(`Нет доступа к микрофону (${e.name}) — разреши его Safari: «аА» в адресной строке → настройки сайта`, 'err');
       wlP.then(l => l && typeof l.release === 'function' && l.release()); vid.pause(); return;
     }
-    const d = new Date(); meetId = `meet_${stamp(d)}`; part = 0; t0 = Date.now();
+    const d = new Date(); meetId = `meet_${stamp(d)}${pad(d.getSeconds())}_${uid().replace(/-/g,'').slice(0,8)}`; part = 0; t0 = Date.now(); mono0 = performance.now();
     enqueue({ text: `▶ ${meetId} — запись началась, куски по ${cfg().chunk} с` });
     rec = recorder();
     rot = setInterval(rotate, cfg().chunk * 1000);
@@ -299,13 +342,25 @@
 
   $('btn').onclick = () => (rec ? stop() : start());
   const sendNote = () => {
-    const t = $('noteText').value.trim(); if (!t) return;
-    enqueue({ text: `✍ ${meetId || 'вне записи'}: ${t}` }); $('noteText').value = ''; log('заметка Claude поставлена в очередь');
+    const text = $('noteText').value; if (!text.trim()) return;
+    const note = { schema: 1, meeting_id: rec ? meetId : null, note_id: uid(), created_at: new Date().toISOString(),
+      offset_ms: rec ? Math.max(0, Math.round(performance.now()-mono0)) : null, text, source: 'phone',
+      status: 'saved', delivery: 'pending', chat_id: cfg().chat };
+    try {
+      const notes = readNotes(); notes.push(note); writeNotes(notes);
+      $('noteText').value = '';
+      $('noteStatus').textContent = rec ? 'Сохранено на устройстве с таймкодом · ожидает доставки' : 'Сохранено вне записи · ожидает доставки';
+      enqueueNote(note); log('сообщение сохранено; подключение агента не требуется');
+    } catch (e) { $('noteStatus').textContent = `Не сохранено: ${e.message}. Текст оставлен в поле`; }
   };
   $('noteBtn').onclick = sendNote;
   $('noteText').addEventListener('keydown', e => { if (e.key === 'Enter') sendNote(); });
 
   if (!window.MediaRecorder) log('этот браузер не умеет MediaRecorder — открой в Safari');
+  try {
+    const pending = readNotes().filter(n => n.delivery !== 'telegram');
+    if (pending.length) { log(`восстановлены неотправленные сообщения: ${pending.length}`); pending.forEach(enqueueNote); }
+  } catch (e) { $('noteStatus').textContent = `Журнал сообщений недоступен: ${e.message}`; }
   checkBot();
 })();
 </script>
