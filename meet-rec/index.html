@@ -3,33 +3,38 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#121212">
+<meta name="theme-color" content="#f4f5f1">
 <meta name="apple-mobile-web-app-title" content="Встреча">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-64.png">
 <title>Запись встречи</title>
 <style>
   :root {
-    --bg: #121212; --card: #1d1d1f; --line: #2c2c2e; --text: #f2f2f2; --dim: #9a9aa0;
-    --accent: #FF7A00; --ok: #3ccf6e; --warn: #ffb020; --bad: #ff5a4f;
+    --bg: #f4f5f1; --card: #fff; --line: #d7ddd7; --text: #192622; --dim: #51635b;
+    --accent: #285649; --ok: #2b7d61; --warn: #866119; --bad: #a62934;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#18231f; --card:#23342d; --line:#40584e; --text:#edf5ed; --dim:#b4c7bc;
+      --accent:#386a5d; --ok:#70c8a8; --warn:#eecc78; --bad:#a62934; }
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; background: var(--bg); color: var(--text);
     font: 16px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; -webkit-text-size-adjust: 100%; }
-  main { max-width: 480px; margin: 0 auto; padding: calc(env(safe-area-inset-top) + 20px) 16px calc(env(safe-area-inset-bottom) + 24px); }
-  h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+  main { max-width: 520px; margin: 0 auto; padding: calc(env(safe-area-inset-top) + 26px) 20px calc(env(safe-area-inset-bottom) + 78px); }
+  h1 { font-size: 31px; font-weight: 650; line-height:1.05; letter-spacing:-.04em; margin: 0 0 24px; }
   .sub { color: var(--dim); font-size: 14px; margin: 0 0 20px; }
-  .rec { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 24px 0 8px; }
-  #btn { width: 168px; height: 168px; border-radius: 50%; border: 0; background: var(--accent); color: #fff;
-    font: 600 20px/1 inherit; font-family: inherit; box-shadow: 0 0 0 10px rgba(255,122,0,.14); touch-action: manipulation; }
-  #btn.on { background: var(--bad); box-shadow: 0 0 0 10px rgba(255,90,79,.16); }
+  .rec { display: grid; grid-template-columns:1fr auto; align-items:center; gap: 20px 10px; padding: 18px 0 16px; border-block:1px solid var(--line); }
+  .meter { grid-column:1 / -1; }
+  #btn { min-height: 54px; border-radius: 13px; border: 0; padding:12px 18px; background: var(--accent); color: #fff;
+    font: inherit; font-weight:650; touch-action: manipulation; justify-self:end; }
+  #btn.on { background: var(--bad); }
   #btn:disabled { opacity: .45; }
   #btn.setup { background: #3a3a3f; box-shadow: 0 0 0 10px rgba(255,255,255,.06); font-size: 17px; }
-  #clock { font: 600 40px/1 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 1px; }
+  #clock { font-size:44px; font-weight:510; line-height:1; font-variant-numeric:tabular-nums; letter-spacing:-.04em; }
   .meter { width: 100%; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
   .meter i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .1s linear; }
-  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 18px 0; }
-  .stat { background: var(--card); border-radius: 12px; padding: 10px 12px; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 14px 0 16px; }
+  .stat { padding: 0 0 9px; border-bottom:1px solid var(--line); }
   .stat b { display: block; font-size: 22px; font-weight: 600; }
   .stat span { color: var(--dim); font-size: 12px; }
   .row { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 14px; margin: 6px 0; }
@@ -40,6 +45,9 @@
   input, button.small { font: inherit; font-size: 16px; color: var(--text); background: var(--card); border: 1px solid var(--line);
     border-radius: 10px; padding: 10px 12px; }
   button.small { background: var(--line); }
+  button:focus-visible, input:focus-visible, summary:focus-visible { outline:2px solid var(--ok); outline-offset:3px; }
+  .meeting-title { width:100%; margin-bottom:12px; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition:none !important; } }
   #log { list-style: none; margin: 14px 0 0; padding: 0; font-size: 13px; color: var(--dim); }
   #log li { padding: 5px 0; border-top: 1px solid var(--line); }
   details { margin-top: 22px; background: var(--card); border-radius: 12px; padding: 12px 14px; }
@@ -62,11 +70,11 @@
 <body>
 <main>
   <h1>Запись встречи</h1>
-  <p class="sub" id="sub">Записывай без агента · разберём встречу, когда будет время</p>
+  <input id="meetingTitle" class="meeting-title" aria-label="Название встречи" placeholder="Название встречи" maxlength="72">
 
   <div class="rec">
-    <button id="btn">Начать</button>
     <div id="clock">00:00</div>
+    <button id="btn">Начать</button>
     <div class="meter"><i id="lvl"></i></div>
   </div>
 
@@ -80,12 +88,15 @@
   <div class="row"><span class="dot" id="dNet"></span><span id="tNet">связь с Telegram: не проверялась</span></div>
 
   <div class="note">
-    <input id="noteText" placeholder="Написать агенту по ходу встречи" enterkeyhint="send">
-    <button class="small" id="noteBtn">→</button>
+    <input id="noteText" aria-label="Сообщение агенту" placeholder="Сообщение агенту" enterkeyhint="send">
+    <button class="small" id="noteBtn">Сохранить</button>
   </div>
   <p class="hint" id="noteStatus">Сообщение сохранится с таймкодом, даже если агент не подключён</p>
 
-  <ul id="log"></ul>
+  <details>
+    <summary>Журнал записи</summary>
+    <ul id="log"></ul>
+  </details>
 
   <details id="cfg">
     <summary>Настройки</summary>
@@ -176,14 +187,30 @@
     const s = n.offset_ms == null ? null : Math.floor(n.offset_ms / 1000);
     const at = s == null ? 'вне записи' : `+${pad(Math.floor(s/3600))}:${pad(Math.floor(s/60)%60)}:${pad(s%60)}`;
     const {text, delivery, delivered_at, telegram_message_id, ...meta} = n;
-    return `✍ ${n.meeting_id || 'вне записи'} · ${at}\n${text}\n\nMEETREC_META_V1 ${JSON.stringify(meta)}`;
+    const head = `✍ ${n.meeting_id || 'вне записи'} · ${at}`;
+    const readable = `✍ Сообщение агенту · ${at}`;
+    return {text: `${head}\n${text}\n\nMEETREC_META_V1 ${JSON.stringify(meta)}`,
+      wire: n.meeting_id ? { visible: `${readable}\n${text}`, kind:'note', head, meta } : null};
   }
   function enqueueNote(n) {
-    const text = noteMessage(n);
-    if (text.length <= 4096) enqueue({ text, note_id: n.note_id, chat: n.chat_id });
+    const {text,wire} = noteMessage(n);
+    if (text.length <= 4096) enqueue({ text, wire, note_id: n.note_id, chat: n.chat_id });
     else enqueue({ blob: new Blob([JSON.stringify(n)], {type:'application/json'}),
       name:`meetnote_${n.note_id}.json`, caption:text.split('\n')[0]+'\nДлинное сообщение агенту',
       kind:'note-document', note_id:n.note_id, chat:n.chat_id });
+  }
+  async function transportText(item, fallback) {
+    if (!item.wire || !globalThis.crypto?.subtle) return {text:fallback};
+    const {visible,kind,head,meta} = item.wire;
+    const encoder = new TextEncoder(), text = visible.trimEnd();
+    const suffix = visible.slice(text.length);
+    const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text)))]
+      .map(byte => byte.toString(16).padStart(2,'0')).join('');
+    const data = encoder.encode(JSON.stringify({v:2,kind,head,meta,visible_sha256:digest,trailing_suffix:suffix}));
+    if (data.length > 1500) return {text:fallback};
+    const encoded = btoa(String.fromCharCode(...data)).replace(/=+$/,'').replace(/\+/g,'-').replace(/\//g,'_');
+    return {text, entities:[{type:'text_link',offset:0,length:text.split('\n')[0].length,
+      url:`https://t.me/cld_meet_bot#meetrec=${encoded}`}]};
   }
   function deliveredNote(id, messageId) {
     const notes = readNotes(), n = notes.find(n => n.note_id === id);
@@ -200,13 +227,21 @@
       f.append('chat_id', it.chat || cfg().chat); f.append('disable_notification', 'true');
       try {
         if (it.blob) {
-          f.append('caption', it.caption); f.append('document', it.blob, it.name);
+          const message = await transportText(it,it.caption);
+          f.append('caption', message.text);
+          if (message.entities) f.append('caption_entities', JSON.stringify(message.entities));
+          f.append('document', it.blob, it.name);
           const result = await api('sendDocument', f, barUpdate);
           if (it.note_id) deliveredNote(it.note_id, result.message_id);
         }
         else {
-          f.append('text', it.text);
-          const result = await api('sendMessage', f);
+          const message = await transportText(it,it.text);
+          const payload = new URLSearchParams({chat_id:it.chat || cfg().chat,disable_notification:'true',text:message.text});
+          if (message.entities) {
+            payload.set('entities',JSON.stringify(message.entities));
+            payload.set('link_preview_options',JSON.stringify({is_disabled:true}));
+          }
+          const result = await api('sendMessage', payload);
           if (it.note_id) deliveredNote(it.note_id, result.message_id);
         }
         queue.shift(); sent += it.blob && it.kind !== 'note-document' ? 1 : 0; wait = 3000; failing = false;
@@ -263,22 +298,29 @@
   window.addEventListener('beforeunload', e => { if (rec || queue.length) { e.preventDefault(); e.returnValue = ''; } });
 
   // Запись: один поток микрофона, куски — новым MediaRecorder на каждый, старый останавливается сразу после старта нового
-  let stream = null, rec = null, meetId = '', part = 0, t0 = 0, mono0 = 0, tick = 0, rot = 0, ac = null;
+  let stream = null, rec = null, meetId = '', meetingTitle = '', part = 0, t0 = 0, mono0 = 0, tick = 0, rot = 0, ac = null;
   const SEP = '— — — — — — — — — — — — — —';
   const mime = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
   const ext = mime.includes('mp4') ? 'm4a' : 'webm';
 
   function recorder() {
     const r = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 64000 } : undefined);
-    const n = ++part, started = new Date(), id = meetId, base = mono0, startOffset = Math.max(0, Math.round(performance.now()-base)), bufs = [];
+    const n = ++part, started = new Date(), id = meetId, title = meetingTitle, base = mono0, startOffset = Math.max(0, Math.round(performance.now()-base)), bufs = [];
     r.ondataavailable = e => { if (e.data && e.data.size) bufs.push(e.data); };
     r.onstop = () => {
       const blob = new Blob(bufs, { type: r.mimeType || mime });
       const endOffset = Math.max(startOffset, Math.round(performance.now()-base));
-      enqueue({ blob, part: n, name: `${id}_p${pad(n)}.${ext}`, caption: `${id} · кусок ${n} · ${hms(started)}–${hms(new Date())}\nMEETREC_CHUNK_V1 ${JSON.stringify({schema:1,meeting_id:id,start_ms:startOffset,end_ms:endOffset})}` });
+      const span = `${hms(started)}–${hms(new Date())}`;
+      const head = `${id} · кусок ${n} · ${span}`;
+      const meta = {schema:1,meeting_id:id,source:'phone',start_ms:startOffset,end_ms:endOffset};
+      enqueue({ blob, part: n, name: `${title.replace(/[\\/:"<>|?*]/g,'-')} — ${pad(n)}.${ext}`,
+        caption: `${head}\nMEETREC_CHUNK_V1 ${JSON.stringify(meta)}`,
+        wire:{kind:'chunk',head,meta,visible:`${title} · часть ${n} · ${span}`} });
       if (r.final) {
         finalPending = true;
-        enqueue({ text: `⏹ ${id} — запись закончена, кусков: ${n}` });
+        const head = `⏹ ${id} — запись закончена, кусков: ${n}`;
+        enqueue({ text: head, wire:{kind:'stop',head,meta:{schema:1,meeting_id:id,source:'phone',total:n},
+          visible:`⏹ ${title}\nЗапись завершена · частей: ${n}`} });
         enqueue({ text: SEP });  // разделитель записей в чате (Никита 28.10.2026: «отделяй в чате разные записи разделителем»)
       }
     };
@@ -300,7 +342,12 @@
       wlP.then(l => l && typeof l.release === 'function' && l.release()); vid.pause(); return;
     }
     const d = new Date(); meetId = `meet_${stamp(d)}${pad(d.getSeconds())}_${uid().replace(/-/g,'').slice(0,8)}`; part = 0; t0 = Date.now(); mono0 = performance.now();
-    enqueue({ text: `▶ ${meetId} — запись началась, куски по ${cfg().chunk} с` });
+    meetingTitle = $('meetingTitle').value.trim() ||
+      `Встреча ${d.toLocaleDateString('ru-RU')} ${hms(d).slice(0,5)}`;
+    $('meetingTitle').disabled = true;
+    const head = `▶ ${meetId} — запись началась, куски по ${cfg().chunk} с`;
+    enqueue({ text: head, wire:{kind:'start',head,meta:{schema:1,meeting_id:meetId,source:'phone',title:meetingTitle},
+      visible:`▶ ${meetingTitle}\nЗапись с телефона`} });
     rec = recorder();
     rot = setInterval(rotate, cfg().chunk * 1000);
     tick = setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000); $('clock').textContent = `${s >= 3600 ? Math.floor(s / 3600) + ':' : ''}${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`; }, 500);
@@ -325,6 +372,7 @@
     setDot('dWake', 'tWake', '', 'экран: удержание снято');
     bar('Завершаю запись — не закрывай страницу', '');
     $('btn').textContent = 'Начать'; $('btn').classList.remove('on'); $('lvl').style.width = '0';
+    $('meetingTitle').disabled = false;
     log('стоп — последний кусок уходит в очередь');
   }
 
