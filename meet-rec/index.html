@@ -97,6 +97,11 @@
     <summary>Журнал записи</summary>
     <ul id="log"></ul>
   </details>
+  <details>
+    <summary>Локальные части аудио</summary>
+    <button type="button" class="small" id="listSavedAudio">Показать сохранённые части</button>
+    <ul id="savedAudio"></ul>
+  </details>
 
   <details id="cfg">
     <summary>Настройки</summary>
@@ -140,14 +145,120 @@
   const setDot = (dot, txt, cls, text) => { $(dot).className = 'dot ' + cls; $(txt).textContent = text; };
 
   // Очередь отправки: куски и заметки строго по порядку, при сбое — повтор. XHR, а не fetch: у него есть прогресс загрузки
-  const queue = []; let sending = false, sent = 0, failing = false, finalPending = false, barTimer = 0;
+  const queue = []; let sending = false, finalPending = false, barTimer = 0, retryTimer = 0;
+  let db, storageReady=false, storageError=false, retainedErrors=0, closing=false;
+  let persistTail=Promise.resolve(), pendingWrites=0;
+  const localOnly=[];
+  const exportedUrls=[];
+  const storeName='outbox';
+  let storedEntries=[], displayedMeeting=null;
+  const meetingOf = item => item.wire?.meta?.meeting_id || item.meeting_id;
+  const isPart = item => Number.isInteger(item.part);
+  const effective = item => localOnly.includes(item) ? 'volatile' : item.state;
+  function metadata({blob,audioData,...item}) {
+    return {...item,bytes:blob?.size ?? audioData?.byteLength ?? item.bytes ?? 0};
+  }
+  function readMetadata() {
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction(storeName,'readonly'), req=tx.objectStore(storeName).openCursor(), items=[];
+      req.onsuccess=()=>{
+        const cursor=req.result;
+        if (cursor) { items.push(metadata(cursor.value)); cursor.continue(); }
+      };
+      tx.oncomplete=()=>resolve(items);
+      tx.onabort=()=>reject(tx.error || new Error('Чтение журнала прервано'));
+      tx.onerror=()=>reject(tx.error);
+    });
+  }
+  function refreshCounts() {
+    const entries=[...storedEntries,...localOnly].filter(it=>meetingOf(it)===displayedMeeting);
+    const parts=entries.filter(isPart);
+    $('sParts').textContent=rec ? part : Math.max(0,...parts.map(it=>it.part));
+    $('sSent').textContent=parts.filter(it=>it.state==='confirmed').length;
+    $('sQueue').textContent=queue.length;
+    return entries;
+  }
+  function openAudioStore() {
+    if (!globalThis.indexedDB) return Promise.reject(new Error('IndexedDB недоступна'));
+    return new Promise((resolve,reject)=>{
+      const req=indexedDB.open('meetrec-recordings-v1',1);
+      req.onupgradeneeded=()=>req.result.createObjectStore(storeName,{keyPath:'id',autoIncrement:true});
+      req.onsuccess=()=>resolve(req.result);
+      req.onerror=()=>reject(req.error);
+      req.onblocked=()=>reject(new Error('Хранилище заблокировано'));
+    });
+  }
+  function dbRequest(mode,operation) {
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction(storeName,mode);
+      const req=operation(tx.objectStore(storeName));
+      tx.oncomplete=()=>resolve(req.result);
+      tx.onabort=()=>reject(tx.error || new Error('Запись в хранилище прервана'));
+      tx.onerror=()=>reject(tx.error);
+    });
+  }
+  function claim(item) {
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction(storeName,'readwrite'), outbox=tx.objectStore(storeName), req=outbox.get(item.id);
+      let granted=false;
+      req.onsuccess=()=>{
+        if (req.result?.state!=='queued' || req.result.retryAt>Date.now()) return;
+        outbox.put({...req.result,state:'sending'});
+        granted=true;
+      };
+      tx.oncomplete=()=>resolve(granted);
+      tx.onabort=()=>reject(tx.error || new Error('Хранилище прервало отправку'));
+      tx.onerror=()=>reject(tx.error);
+    });
+  }
+  async function toDisk({blob,...item}) {
+    if (!blob) return item;
+    return {...item,audioData:await blob.arrayBuffer(),audioType:blob.type};
+  }
+  function fromDisk({audioData,audioType,...item}) {
+    if (audioData instanceof ArrayBuffer) {
+      return {...item,blob:new Blob([audioData],{type:audioType})};
+    }
+    return item;
+  }
+  async function saveState(item,state,extra={}) {
+    await dbRequest('readwrite',outbox=>outbox.put({...item,state,...extra}));
+    const entry=storedEntries.find(row=>row.id===item.id);
+    Object.assign(entry,{state,...extra});
+  }
+  $('listSavedAudio').onclick=async ()=>{
+    let items;
+    try { items=[...(db ? await readMetadata() : []),...localOnly.map(metadata)]; }
+    catch { items=localOnly.map(metadata); }
+    for (const url of exportedUrls.splice(0)) URL.revokeObjectURL(url);
+    $('savedAudio').replaceChildren();
+    for (const it of items) {
+      if (!it.bytes || !isPart(it)) continue;
+      const li=document.createElement('li'), prepare=document.createElement('button');
+      prepare.type='button'; prepare.className='small';
+      prepare.textContent=`${it.name} · ${it.bytes} Б`;
+      prepare.onclick=async ()=>{
+        try {
+          const stored=it.id==null
+            ? localOnly.find(row=>row.part===it.part && meetingOf(row)===meetingOf(it))
+            : fromDisk(await dbRequest('readonly',s=>s.get(it.id)));
+          if (!stored?.blob?.size) throw new Error('Файл недоступен');
+          const a=document.createElement('a');
+          a.href=URL.createObjectURL(stored.blob); exportedUrls.push(a.href);
+          a.download=it.name; a.textContent=`Скачать ${it.name}`; prepare.replaceWith(a);
+        } catch { prepare.textContent='Не прочитано · повторить'; }
+      };
+      li.append(prepare); $('savedAudio').append(li);
+    }
+  };
   const api = (method, body, onprog) => new Promise((res, rej) => {
     const x = new XMLHttpRequest();
     x.open('POST', `https://api.telegram.org/bot${cfg().token}/${method}`);
     x.timeout = 180000;
     if (onprog) x.upload.onprogress = e => { if (e.lengthComputable) onprog(e.loaded / e.total); };
     x.onload = () => { let j; try { j = JSON.parse(x.responseText); } catch (e) { return rej(new Error('ответ не JSON')); }
-      j.ok ? res(j.result) : rej(new Error(j.description || 'ошибка Telegram')); };
+      j.ok ? res(j.result) : rej(Object.assign(new Error(j.description || 'ошибка Telegram'),
+        {code:j.error_code || x.status,retryAfter:j.parameters?.retry_after})); };
     x.onerror = () => rej(new Error('нет связи')); x.ontimeout = () => rej(new Error('таймаут'));
     x.send(body || null);
   });
@@ -159,19 +270,49 @@
     $('barFill').style.width = frac == null ? '0' : Math.round(frac * 100) + '%';
   }
   function barUpdate(frac) {
-    const docs = queue.filter(q => q.blob && q.kind !== 'note-document').length;
+    const entries=refreshCounts(), docs=queue.filter(isPart).length;
+    if (storageError) return;
     if (!queue.length) {
-      if (!rec && finalPending) { finalPending = false; bar('Всё отправлено — можно закрывать', 'done'); barTimer = setTimeout(() => { $('bar').className = ''; }, 7000); }
-      else if (rec) $('bar').className = '';
+      if (!rec && finalPending && !pendingWrites) {
+        finalPending=false;
+        const stop=entries.find(it=>it.wire?.kind==='stop');
+        const complete=stop?.state==='confirmed' && entries.some(it=>it.text===SEP && it.state==='confirmed')
+          && entries.filter(isPart).length===stop.wire.meta.total
+          && entries.every(it=>effective(it)==='confirmed');
+        if (!complete) bar('У встречи есть пропуски или неподтверждённые сообщения. Проверь локальное аудио','err');
+        else { bar('Части и сообщение о завершении доставлены','done');
+          barTimer=setTimeout(()=>{ $('bar').className=''; },7000); }
+      } else if (rec) $('bar').className='';
       return;
     }
-    if (!rec) bar(`${failing ? 'Нет связи — ' : ''}Отправляю ${docs ? (docs > 1 ? 'куски: ' + docs : 'последний кусок') : 'сообщения'}${frac != null ? ' — ' + Math.round(frac * 100) + ' %' : ''}, не закрывай страницу`, failing ? 'err' : '', frac);
-    else if (failing || docs > 1) bar(`Нет связи — ждут отправки: ${docs}, отправлю, когда появится`, 'err');
+    if (!navigator.onLine) { bar('Без сети. Сохранённые части ждут подключения','err'); return; }
+    if (queue[0].retryAt>Date.now()) { bar('Telegram ограничил частоту. Отправка продолжится автоматически','err'); return; }
+    if (!rec) bar(`Отправляю ${docs ? 'куски: '+docs : 'сообщения'}${frac!=null?' — '+Math.round(frac*100)+' %':''}`,'',frac);
+    else if (docs>1) bar(`Ждут отправки части: ${docs}`,'');
   }
 
-  function enqueue(item) { queue.push(item); $('sQueue').textContent = queue.length; barUpdate(); pump(); }
-  // Only text notes need durable storage here. Audio still requires an open page until uploaded.
-  // A rejected write must leave the user's text in the input instead of reporting a false success.
+  function enqueue(item) {
+    const stored={...item,chat:item.chat || cfg().chat,state:item.blob && !item.blob.size ? 'empty' : 'queued'};
+    pendingWrites++;
+    persistTail=persistTail.then(async ()=>{
+      try {
+        const encoded=await toDisk(stored);
+        stored.id=await dbRequest('readwrite',s=>s.add(encoded));
+        const entry=metadata(stored);
+        storedEntries.push(entry);
+        if(stored.state==='queued') queue.push(entry);
+        else { retainedErrors++; log(`Часть ${item.part} пуста. Сведения о пропуске сохранены`); }
+      } catch (error) {
+        storageError=true; localOnly.push(stored);
+        log(`Хранилище отклонило часть · ${error.name || 'Error'}`);
+        bar('Устройство не сохранило часть на диск. Скачай локальную копию до закрытия страницы', 'err');
+      }
+      pendingWrites--;
+      $('sQueue').textContent = queue.length;
+      barUpdate(); void pump();
+    });
+  }
+  // Keep the independent, pre-existing text journal for queued notes.
   function readNotes() {
     const notes = JSON.parse(localStorage.getItem('meetrec.notes.v1') || '[]');
     if (!Array.isArray(notes)) throw new Error('журнал сообщений повреждён');
@@ -197,7 +338,7 @@
     if (text.length <= 4096) enqueue({ text, wire, note_id: n.note_id, chat: n.chat_id });
     else enqueue({ blob: new Blob([JSON.stringify(n)], {type:'application/json'}),
       name:`meetnote_${n.note_id}.json`, caption:text.split('\n')[0]+'\nДлинное сообщение агенту',
-      kind:'note-document', note_id:n.note_id, chat:n.chat_id });
+      kind:'note-document', meeting_id:n.meeting_id, note_id:n.note_id, chat:n.chat_id });
   }
   async function transportText(item, fallback) {
     if (!item.wire || !globalThis.crypto?.subtle) return {text:fallback};
@@ -220,19 +361,41 @@
     $('noteStatus').textContent = 'Сохранено на устройстве и доставлено в «cld: meet» · разбор агентом — отдельно';
   }
   async function pump() {
-    if (sending) return; sending = true;
-    let wait = 3000;
+    if (sending || !storageReady || !cfg().token || !navigator.onLine) return; sending = true;
     while (queue.length) {
-      const it = queue[0], f = new FormData();
-      f.append('chat_id', it.chat || cfg().chat); f.append('disable_notification', 'true');
+      if (!navigator.onLine) break;
+      const entry=queue[0], f=new FormData();
+      if (entry.retryAt>Date.now()) {
+        clearTimeout(retryTimer);
+        retryTimer=setTimeout(()=>void pump(),Math.min(entry.retryAt-Date.now(),2147483000));
+        break;
+      }
+      if (entry.chat!==cfg().chat) {
+        retainedErrors++;queue.shift();continue;
+      }
+      let result, stored;
+      try {
+        if (!await claim(entry)) { queue.shift(); continue; }
+        stored=await dbRequest('readonly',s=>s.get(entry.id));
+      } catch {
+        storageError=true;
+        bar('Не удалось подтвердить сохранение очереди. Копии доступны в разделе локального аудио','err');
+        break;
+      }
+      const it=fromDisk(stored);
+      f.append('chat_id', it.chat); f.append('disable_notification', 'true');
       try {
         if (it.blob) {
           const message = await transportText(it,it.caption);
           f.append('caption', message.text);
           if (message.entities) f.append('caption_entities', JSON.stringify(message.entities));
-          f.append('document', it.blob, it.name);
-          const result = await api('sendDocument', f, barUpdate);
-          if (it.note_id) deliveredNote(it.note_id, result.message_id);
+          const bytes=await it.blob.arrayBuffer();
+          if (!bytes.byteLength || bytes.byteLength!==it.blob.size) {
+            throw Object.assign(new Error('Не удалось прочитать полные локальные байты'),{code:400});
+          }
+          f.append('document', new Blob([bytes],{type:it.blob.type}), it.name);
+          result = await api('sendDocument', f, barUpdate);
+          if (result?.document?.file_size!==it.blob.size) throw new Error('Размер Telegram не подтверждён');
         }
         else {
           const message = await transportText(it,it.text);
@@ -241,22 +404,40 @@
             payload.set('entities',JSON.stringify(message.entities));
             payload.set('link_preview_options',JSON.stringify({is_disabled:true}));
           }
-          const result = await api('sendMessage', payload);
-          if (it.note_id) deliveredNote(it.note_id, result.message_id);
+          result = await api('sendMessage', payload);
         }
-        queue.shift(); sent += it.blob && it.kind !== 'note-document' ? 1 : 0; wait = 3000; failing = false;
-        $('sSent').textContent = sent; $('sQueue').textContent = queue.length;
+        if (!Number.isInteger(result?.message_id) || String(result?.chat?.id)!==it.chat) throw new Error('Квитанция Telegram не подтверждена');
+        await saveState(stored,'confirmed',{telegram_message_id:result.message_id});
+        queue.shift();
+        if (it.note_id) { try { deliveredNote(it.note_id, result.message_id); } catch { log('Квитанция сохранена отдельно от текстового журнала'); } }
+        refreshCounts();
         setDot('dNet', 'tNet', 'ok', `связь с Telegram: ок, последнее — ${hms(new Date())}`);
         if (it.blob && it.kind !== 'note-document') log(`кусок ${it.part} отправлен (${Math.round(it.blob.size / 1024)} КБ)`);
         barUpdate();
       } catch (e) {
-        failing = true; barUpdate();
-        setDot('dNet', 'tNet', 'bad', `не отправилось: ${e.message} — повтор через ${wait / 1000} с`);
-        await new Promise(r => setTimeout(r, wait)); wait = Math.min(wait * 2, 30000);
+        try {
+          if (e.code===429) {
+            const seconds=Number.isFinite(e.retryAfter) && e.retryAfter>0 ? e.retryAfter : 30;
+            await saveState(stored,'queued',{retryAt:Date.now()+Math.ceil(seconds*1000)});
+            setDot('dNet','tNet','warn','Telegram ограничил частоту отправки');
+            barUpdate();
+            continue;
+          }
+          const state=e.code>=400 && e.code<500 ? 'rejected' : 'unknown';
+          await saveState(stored,state,{reason:String(e.message),server_code:e.code});
+          retainedErrors++; queue.shift();
+          setDot('dNet','tNet','bad',state==='rejected'?'Telegram отклонил часть. Локальная копия сохранена':'Доставка части неизвестна. Локальная копия сохранена');
+          $('sQueue').textContent=queue.length;
+          barUpdate();
+        } catch {
+          storageError=true; bar('Не удалось сверить локальную квитанцию. Не закрывай страницу','err'); break;
+        }
       }
     }
-    sending = false;
+    sending=false; barUpdate();
   }
+  window.addEventListener('online',()=>{ barUpdate(); void pump(); });
+  window.addEventListener('offline',()=>barUpdate());
 
   async function checkBot() {
     if (!cfg().token || !cfg().chat) {
@@ -295,10 +476,11 @@
     if (document.visibilityState === 'visible') { log('страница снова на экране'); if (!wakeLock || wakeLock.released) keepAwake(askWake(), askVideo()); }
     else log('страница ушла с экрана — запись может встать');
   });
-  window.addEventListener('beforeunload', e => { if (rec || queue.length) { e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('beforeunload', e => { if (rec || closing || queue.length || pendingWrites || localOnly.length) { e.preventDefault(); e.returnValue = ''; } });
 
   // Запись: один поток микрофона, куски — новым MediaRecorder на каждый, старый останавливается сразу после старта нового
   let stream = null, rec = null, meetId = '', meetingTitle = '', part = 0, t0 = 0, mono0 = 0, tick = 0, rot = 0, ac = null;
+  let finishedParts=new Map(), nextPart=1;
   const SEP = '— — — — — — — — — — — — — —';
   const mime = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
   const ext = mime.includes('mp4') ? 'm4a' : 'webm';
@@ -313,24 +495,34 @@
       const span = `${hms(started)}–${hms(new Date())}`;
       const head = `${id} · кусок ${n} · ${span}`;
       const meta = {schema:1,meeting_id:id,source:'phone',start_ms:startOffset,end_ms:endOffset};
-      enqueue({ blob, part: n, name: `${title.replace(/[\\/:"<>|?*]/g,'-')} — ${pad(n)}.${ext}`,
+      const item={ blob, part: n, name: `${title.replace(/[\\/:"<>|?*]/g,'-')} — ${pad(n)}.${ext}`,
         caption: `${head}\nMEETREC_CHUNK_V1 ${JSON.stringify(meta)}`,
-        wire:{kind:'chunk',head,meta,visible:`${title} · часть ${n} · ${span}`} });
-      if (r.final) {
-        finalPending = true;
-        const head = `⏹ ${id} — запись закончена, кусков: ${n}`;
-        enqueue({ text: head, wire:{kind:'stop',head,meta:{schema:1,meeting_id:id,source:'phone',total:n},
-          visible:`⏹ ${title}\nЗапись завершена · частей: ${n}`} });
-        enqueue({ text: SEP });  // разделитель записей в чате (Никита 28.10.2026: «отделяй в чате разные записи разделителем»)
+        wire:{kind:'chunk',head,meta,visible:`${title} · часть ${n} · ${span}`} };
+      finishedParts.set(n,{item,final:r.final});
+      while (finishedParts.has(nextPart)) {
+        const {item,final}=finishedParts.get(nextPart);
+        finishedParts.delete(nextPart++);
+        enqueue(item);
+        if (final) completeRecording(id,title,item.part);
       }
     };
     r.start();
     $('sParts').textContent = n;
     return r;
   }
+  function completeRecording(id,title,n) {
+    finalPending=true;
+    const head=`⏹ ${id} — запись закончена, кусков: ${n}`;
+    enqueue({text:head,wire:{kind:'stop',head,meta:{schema:1,meeting_id:id,source:'phone',total:n},
+      visible:`⏹ ${title}\nЗапись завершена · частей: ${n}`}});
+    enqueue({text:SEP,meeting_id:id});
+    closing=false;
+    $('btn').disabled=false;
+  }
   function rotate() { const old = rec; rec = recorder(); old.stop(); }
 
   async function start() {
+    if (!storageReady || storageError) { bar('Локальное хранилище недоступно. Запись не началась','err'); return; }
     if (!cfg().token || !cfg().chat) { checkBot(); $('cfg').open = true; $('cfg').scrollIntoView({ behavior: 'smooth' }); return; }
     const wlP = askWake(), vidP = askVideo();  // в самом нажатии — до любого await
     $('btn').disabled = true; $('btn').textContent = 'Жду микрофон…';
@@ -342,6 +534,7 @@
       wlP.then(l => l && typeof l.release === 'function' && l.release()); vid.pause(); return;
     }
     const d = new Date(); meetId = `meet_${stamp(d)}${pad(d.getSeconds())}_${uid().replace(/-/g,'').slice(0,8)}`; part = 0; t0 = Date.now(); mono0 = performance.now();
+    displayedMeeting=meetId; nextPart=1; finishedParts.clear();
     meetingTitle = $('meetingTitle').value.trim() ||
       `Встреча ${d.toLocaleDateString('ru-RU')} ${hms(d).slice(0,5)}`;
     $('meetingTitle').disabled = true;
@@ -364,6 +557,7 @@
   function stop() {
     if (!rec) return;
     clearInterval(rot); clearInterval(tick);
+    closing=true; $('btn').disabled=true;
     const last = rec; rec = null; last.final = true; last.stop();
     stream.getTracks().forEach(t => t.stop());
     if (ac) { ac.close(); ac = null; }
@@ -405,11 +599,33 @@
   $('noteText').addEventListener('keydown', e => { if (e.key === 'Enter') sendNote(); });
 
   if (!window.MediaRecorder) log('этот браузер не умеет MediaRecorder — открой в Safari');
-  try {
-    const pending = readNotes().filter(n => n.delivery !== 'telegram');
-    if (pending.length) { log(`восстановлены неотправленные сообщения: ${pending.length}`); pending.forEach(enqueueNote); }
-  } catch (e) { $('noteStatus').textContent = `Журнал сообщений недоступен: ${e.message}`; }
-  checkBot();
+  (async ()=>{
+    try {
+      db=await openAudioStore();
+      const stored=await readMetadata();
+      storedEntries=stored;
+      queue.push(...stored.filter(it=>it.state==='queued'));
+      displayedMeeting=stored.findLast(it=>it.wire?.kind==='start')?.wire.meta.meeting_id ?? null;
+      finalPending=stored.some(it=>meetingOf(it)===displayedMeeting && it.wire?.kind==='stop');
+      retainedErrors=stored.filter(it=>['sending','unknown','rejected','empty'].includes(it.state)).length;
+      storageReady=true;
+      $('sQueue').textContent=queue.length;
+      const known=new Set(stored.map(it=>it.note_id).filter(Boolean));
+      try { readNotes().filter(n=>n.delivery!=='telegram' && !known.has(n.note_id)).forEach(enqueueNote); }
+      catch { $('noteStatus').textContent='Локальный журнал сообщений повреждён'; }
+      if (displayedMeeting && !finalPending) {
+        bar('Запись была прервана до сохранения сообщения о завершении. Проверь локальные части','err');
+      } else if (retainedErrors) {
+        bar('Есть локальные части с пропуском или неизвестной доставкой. Проверь локальное аудио','err');
+      }
+      refreshCounts(); barUpdate();
+      void checkBot(); void pump();
+      void navigator.storage?.persist?.().catch(()=>false);
+    } catch {
+      storageError=true;
+      bar('Локальное хранилище недоступно. Запись не началась','err');
+    }
+  })();
 })();
 </script>
 </body>
