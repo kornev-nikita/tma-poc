@@ -286,7 +286,12 @@
       return;
     }
     if (!navigator.onLine) { bar('Без сети. Сохранённые части ждут подключения','err'); return; }
-    if (queue[0].retryAt>Date.now()) { bar('Telegram ограничил частоту. Отправка продолжится автоматически','err'); return; }
+    if (queue[0].retryAt>Date.now()) {
+      bar(queue[0].server_code===429
+        ? 'Telegram ограничил частоту. Отправка продолжится автоматически'
+        : 'Часть не подтверждена. MeetRec повторит отправку','err');
+      return;
+    }
     if (!rec) bar(`Отправляю ${docs ? 'куски: '+docs : 'сообщения'}${frac!=null?' — '+Math.round(frac*100)+' %':''}`,'',frac);
     else if (docs>1) bar(`Ждут отправки части: ${docs}`,'');
   }
@@ -340,13 +345,15 @@
       name:`meetnote_${n.note_id}.json`, caption:text.split('\n')[0]+'\nДлинное сообщение агенту',
       kind:'note-document', meeting_id:n.meeting_id, note_id:n.note_id, chat:n.chat_id });
   }
+  const sha256 = async data => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),
+    byte => byte.toString(16).padStart(2,'0')).join('');
+
   async function transportText(item, fallback) {
     if (!item.wire || !globalThis.crypto?.subtle) return {text:fallback};
     const {visible,kind,head,meta} = item.wire;
     const encoder = new TextEncoder(), text = visible.trimEnd();
     const suffix = visible.slice(text.length);
-    const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text)))]
-      .map(byte => byte.toString(16).padStart(2,'0')).join('');
+    const digest = await sha256(encoder.encode(text));
     const data = encoder.encode(JSON.stringify({v:2,kind,head,meta,visible_sha256:digest,trailing_suffix:suffix}));
     if (data.length > 1500) return {text:fallback};
     const encoded = btoa(String.fromCharCode(...data)).replace(/=+$/,'').replace(/\+/g,'-').replace(/\//g,'_');
@@ -373,7 +380,7 @@
       if (entry.chat!==cfg().chat) {
         retainedErrors++;queue.shift();continue;
       }
-      let result, stored;
+      let result, stored, verifiedPart=false;
       try {
         if (!await claim(entry)) { queue.shift(); continue; }
         stored=await dbRequest('readonly',s=>s.get(entry.id));
@@ -386,16 +393,27 @@
       f.append('chat_id', it.chat); f.append('disable_notification', 'true');
       try {
         if (it.blob) {
-          const message = await transportText(it,it.caption);
-          f.append('caption', message.text);
-          if (message.entities) f.append('caption_entities', JSON.stringify(message.entities));
           const bytes=await it.blob.arrayBuffer();
           if (!bytes.byteLength || bytes.byteLength!==it.blob.size) {
             throw Object.assign(new Error('Не удалось прочитать полные локальные байты'),{code:400});
           }
+          let message;
+          if (isPart(it) && it.wire?.kind==='chunk' && globalThis.crypto?.subtle) {
+            const meta={...it.wire.meta,chunk_id:`${meetingOf(it)}:${it.part}`,sha256:await sha256(bytes)};
+            const wire={...it.wire,meta};
+            message=await transportText({...it,wire},`${wire.head}
+MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
+            verifiedPart=true;
+          } else {
+            message=await transportText(it,it.caption);
+          }
+          f.append('caption', message.text);
+          if (message.entities) f.append('caption_entities', JSON.stringify(message.entities));
           f.append('document', new Blob([bytes],{type:it.blob.type}), it.name);
           result = await api('sendDocument', f, barUpdate);
-          if (result?.document?.file_size!==it.blob.size) throw new Error('Размер Telegram не подтверждён');
+          if (result?.document?.file_size!==it.blob.size) {
+            throw Object.assign(new Error('Размер Telegram не подтверждён'),{noRetry:true});
+          }
         }
         else {
           const message = await transportText(it,it.text);
@@ -418,8 +436,17 @@
         try {
           if (e.code===429) {
             const seconds=Number.isFinite(e.retryAfter) && e.retryAfter>0 ? e.retryAfter : 30;
-            await saveState(stored,'queued',{retryAt:Date.now()+Math.ceil(seconds*1000)});
+            await saveState(stored,'queued',{retryAt:Date.now()+Math.ceil(seconds*1000),server_code:429});
             setDot('dNet','tNet','warn','Telegram ограничил частоту отправки');
+            barUpdate();
+            continue;
+          }
+          const attempts=stored.retryAttempts || 0;
+          // Stable chunk IDs and digests allow both receivers to accept an exact duplicate.
+          if (verifiedPart && !e.noRetry && attempts<2 && (!e.code || e.code===400 || e.code>=500)) {
+            await saveState(stored,'queued',{retryAttempts:attempts+1,retryAt:Date.now()+1000*(attempts+1),
+              server_code:e.code || null,reason:String(e.message)});
+            log(`Часть ${entry.part} ждёт повторной отправки (${attempts+1}/2)`);
             barUpdate();
             continue;
           }
