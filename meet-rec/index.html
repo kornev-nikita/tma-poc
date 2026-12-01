@@ -146,6 +146,9 @@
 
   // Очередь отправки: куски и заметки строго по порядку, при сбое — повтор. XHR, а не fetch: у него есть прогресс загрузки
   const queue = []; let sending = false, finalPending = false, barTimer = 0, retryTimer = 0;
+  const senderLock = 'meetrec-outbox-sender';
+  const uploadTimeout = 180000, maxPartRetries = 2;
+  let reconcileOnPump = Boolean(navigator.locks), pumpRequested = false;
   let db, storageReady=false, storageError=false, retainedErrors=0, closing=false;
   let persistTail=Promise.resolve(), pendingWrites=0;
   const localOnly=[];
@@ -158,12 +161,49 @@
   function metadata({blob,audioData,...item}) {
     return {...item,bytes:blob?.size ?? audioData?.byteLength ?? item.bytes ?? 0};
   }
-  function readMetadata() {
+  const recoverablePart = item => item.chat===cfg().chat && isPart(item) && item.bytes>0
+    && item.wire?.kind==='chunk' && Boolean(meetingOf(item)) && Boolean(globalThis.crypto?.subtle);
+  function recoverInterrupted(item, now) {
+    if (item.state!=='sending' || !recoverablePart(metadata(item))) return item;
+    // Older pages did not take the sender lock. Allow their request to time out
+    // before recovering a part that predates the lock.
+    if (!item.senderLocked) {
+      if (!Number.isFinite(item.recoverAfter)) return {...item,recoverAfter:now+uploadTimeout};
+      if (item.recoverAfter>now) return item;
+    }
+    const attempts=item.retryAttempts || 0;
+    if (attempts>=maxPartRetries)
+      return {...item,state:'unknown',reason:'Исчерпаны повторы прерванной отправки'};
+    return {...item,state:'queued',retryAttempts:attempts+1,retryAt:0,server_code:null,
+      reason:'Предыдущая отправка прервалась'};
+  }
+  function readMetadata(recover = false) {
     return new Promise((resolve,reject)=>{
-      const tx=db.transaction(storeName,'readonly'), req=tx.objectStore(storeName).openCursor(), items=[];
+      const tx=db.transaction(storeName,recover?'readwrite':'readonly');
+      const outbox=tx.objectStore(storeName), req=outbox.openCursor(), items=[];
+      const interrupted=[], stopped=new Set();
+      const now=Date.now();
       req.onsuccess=()=>{
         const cursor=req.result;
-        if (cursor) { items.push(metadata(cursor.value)); cursor.continue(); }
+        if (cursor) {
+          const item=cursor.value, row=metadata(item);
+          if (recover && item.state==='sending' && recoverablePart(row))
+            interrupted.push({item,index:items.length});
+          if (item.state==='confirmed' && item.wire?.kind==='stop') stopped.add(meetingOf(item));
+          items.push(row);
+          cursor.continue();
+          return;
+        }
+        for (const {item,index} of interrupted) {
+          // A legacy page may already have sent Stop past this part. The
+          // importer rejects a first arrival after Stop, so keep that audio
+          // available for manual recovery and preserve the original Stop.
+          const next=stopped.has(meetingOf(item))
+            ? {...item,state:'unknown',reason:'Завершение уже отправлено. Локальная часть сохранена'}
+            : recoverInterrupted(item,now);
+          if (next!==item) outbox.put(next);
+          items[index]=metadata(next);
+        }
       };
       tx.oncomplete=()=>resolve(items);
       tx.onabort=()=>reject(tx.error || new Error('Чтение журнала прервано'));
@@ -197,16 +237,18 @@
       tx.onerror=()=>reject(tx.error);
     });
   }
-  function claim(item) {
+  function claim(item, locked) {
     return new Promise((resolve,reject)=>{
       const tx=db.transaction(storeName,'readwrite'), outbox=tx.objectStore(storeName), req=outbox.get(item.id);
-      let granted=false;
+      let granted=false, current;
       req.onsuccess=()=>{
-        if (req.result?.state!=='queued' || req.result.retryAt>Date.now()) return;
-        outbox.put({...req.result,state:'sending'});
+        current=req.result;
+        if (current?.state!=='queued' || current.retryAt>Date.now()) return;
+        current={...current,state:'sending',senderLocked:locked};
+        outbox.put(current);
         granted=true;
       };
-      tx.oncomplete=()=>resolve(granted);
+      tx.oncomplete=()=>resolve({granted,current});
       tx.onabort=()=>reject(tx.error || new Error('Хранилище прервало отправку'));
       tx.onerror=()=>reject(tx.error);
     });
@@ -254,7 +296,7 @@
   const api = (method, body, onprog) => new Promise((res, rej) => {
     const x = new XMLHttpRequest();
     x.open('POST', `https://api.telegram.org/bot${cfg().token}/${method}`);
-    x.timeout = 180000;
+    x.timeout = uploadTimeout;
     if (onprog) x.upload.onprogress = e => { if (e.lengthComputable) onprog(e.loaded / e.total); };
     x.onload = () => { let j; try { j = JSON.parse(x.responseText); } catch (e) { return rej(new Error('ответ не JSON')); }
       j.ok ? res(j.result) : rej(Object.assign(new Error(j.description || 'ошибка Telegram'),
@@ -276,8 +318,9 @@
       if (!rec && finalPending && !pendingWrites) {
         finalPending=false;
         const stop=entries.find(it=>it.wire?.kind==='stop');
+        const numbers=entries.filter(isPart).map(it=>it.part).sort((a,b)=>a-b);
         const complete=stop?.state==='confirmed' && entries.some(it=>it.text===SEP && it.state==='confirmed')
-          && entries.filter(isPart).length===stop.wire.meta.total
+          && numbers.length===stop.wire.meta.total && numbers.every((number,index)=>number===index+1)
           && entries.every(it=>effective(it)==='confirmed');
         if (!complete) bar('У встречи есть пропуски или неподтверждённые сообщения. Проверь локальное аудио','err');
         else { bar('Части и сообщение о завершении доставлены','done');
@@ -286,7 +329,7 @@
       return;
     }
     if (!navigator.onLine) { bar('Без сети. Сохранённые части ждут подключения','err'); return; }
-    if (queue[0].retryAt>Date.now()) {
+    if (nextSendAt(queue[0])>Date.now()) {
       bar(queue[0].server_code===429
         ? 'Telegram ограничил частоту. Отправка продолжится автоматически'
         : 'Часть не подтверждена. MeetRec повторит отправку','err');
@@ -367,23 +410,77 @@
     writeNotes(notes);
     $('noteStatus').textContent = 'Сохранено на устройстве и доставлено в «cld: meet» · разбор агентом — отдельно';
   }
+  function restorePendingNotes() {
+    const known=new Set(storedEntries.map(it=>it.note_id).filter(Boolean));
+    try { readNotes().filter(n=>n.delivery!=='telegram' && !known.has(n.note_id)).forEach(enqueueNote); }
+    catch { $('noteStatus').textContent='Локальный журнал сообщений повреждён'; }
+  }
+  const nextSendAt = item => item.state==='sending' ? item.recoverAfter : item.retryAt;
+  async function reconcileOutbox() {
+    const persisted=await readMetadata(true);
+    const entries=new Map(storedEntries.map(item=>[item.id,item]));
+    for (const item of persisted) entries.set(item.id,item);
+    storedEntries=[...entries.values()].sort((a,b)=>a.id-b.id);
+    const pending=storedEntries.filter(item=>item.state==='sending' && recoverablePart(item));
+    reconcileOnPump=pending.length>0;
+    queue.splice(0,queue.length,...storedEntries.filter(item=>
+      item.state==='queued' || (item.state==='sending' && recoverablePart(item))));
+    restorePendingNotes();
+    await persistTail;
+  }
   async function pump() {
-    if (sending || !storageReady || !cfg().token || !navigator.onLine) return; sending = true;
+    if (!storageReady || storageError || !cfg().token || !navigator.onLine) return;
+    if (sending) { pumpRequested=true; return; }
+    sending=true;
+    try {
+      if (navigator.locks) {
+        await navigator.locks.request(senderLock,async ()=>{
+          if (reconcileOnPump) await reconcileOutbox();
+          await drainOutbox(true);
+        });
+      } else {
+        await drainOutbox(false);
+      }
+    } catch {
+      storageError=true;
+      bar('Не удалось восстановить очередь отправки. Локальные копии доступны для скачивания','err');
+    } finally {
+      sending=false;
+      barUpdate();
+      if (pumpRequested) { pumpRequested=false; void pump(); }
+    }
+  }
+  async function drainOutbox(locked) {
     while (queue.length) {
       if (!navigator.onLine) break;
       const entry=queue[0], f=new FormData();
-      if (entry.retryAt>Date.now()) {
+      const wait=nextSendAt(entry)-Date.now();
+      if (wait>0) {
         clearTimeout(retryTimer);
-        retryTimer=setTimeout(()=>void pump(),Math.min(entry.retryAt-Date.now(),2147483000));
+        retryTimer=setTimeout(()=>void pump(),Math.min(wait,2147483000));
         break;
+      }
+      if (locked && entry.state==='sending') {
+        reconcileOnPump=true; pumpRequested=true; break;
       }
       if (entry.chat!==cfg().chat) {
         retainedErrors++;queue.shift();continue;
       }
       let result, stored, verifiedPart=false;
       try {
-        if (!await claim(entry)) { queue.shift(); continue; }
-        stored=await dbRequest('readonly',s=>s.get(entry.id));
+        const {granted,current}=await claim(entry,locked);
+        if (!granted) {
+          if (current) {
+            Object.assign(entry,metadata(current));
+            if (entry.state==='queued' && entry.retryAt>Date.now()) continue;
+            if (locked && entry.state==='sending' && recoverablePart(entry)) {
+              reconcileOnPump=true; pumpRequested=true; break;
+            }
+          }
+          queue.shift();
+          continue;
+        }
+        stored=current;
       } catch {
         storageError=true;
         bar('Не удалось подтвердить сохранение очереди. Копии доступны в разделе локального аудио','err');
@@ -443,10 +540,10 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
           }
           const attempts=stored.retryAttempts || 0;
           // Stable chunk IDs and digests allow both receivers to accept an exact duplicate.
-          if (verifiedPart && !e.noRetry && attempts<2 && (!e.code || e.code===400 || e.code>=500)) {
+          if (verifiedPart && !e.noRetry && attempts<maxPartRetries && (!e.code || e.code===400 || e.code>=500)) {
             await saveState(stored,'queued',{retryAttempts:attempts+1,retryAt:Date.now()+1000*(attempts+1),
               server_code:e.code || null,reason:String(e.message)});
-            log(`Часть ${entry.part} ждёт повторной отправки (${attempts+1}/2)`);
+            log(`Часть ${entry.part} ждёт повторной отправки (${attempts+1}/${maxPartRetries})`);
             barUpdate();
             continue;
           }
@@ -461,7 +558,6 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
         }
       }
     }
-    sending=false; barUpdate();
   }
   window.addEventListener('online',()=>{ barUpdate(); void pump(); });
   window.addEventListener('offline',()=>barUpdate());
@@ -637,15 +733,14 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
       retainedErrors=stored.filter(it=>['sending','unknown','rejected','empty'].includes(it.state)).length;
       storageReady=true;
       $('sQueue').textContent=queue.length;
-      const known=new Set(stored.map(it=>it.note_id).filter(Boolean));
-      try { readNotes().filter(n=>n.delivery!=='telegram' && !known.has(n.note_id)).forEach(enqueueNote); }
-      catch { $('noteStatus').textContent='Локальный журнал сообщений повреждён'; }
+      if (!reconcileOnPump) restorePendingNotes();
       if (displayedMeeting && !finalPending) {
         bar('Запись была прервана до сохранения сообщения о завершении. Проверь локальные части','err');
       } else if (retainedErrors) {
         bar('Есть локальные части с пропуском или неизвестной доставкой. Проверь локальное аудио','err');
       }
-      refreshCounts(); barUpdate();
+      refreshCounts();
+      if (!reconcileOnPump || !stored.some(item=>item.state==='sending' && recoverablePart(item))) barUpdate();
       void checkBot(); void pump();
       void navigator.storage?.persist?.().catch(()=>false);
     } catch {
