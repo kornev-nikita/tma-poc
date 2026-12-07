@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>MeetRec — тест импорта из Files</title>
+  <style>
+    :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+    body { margin: 0; }
+    main { max-width: 35rem; margin: 3rem auto; padding: 0 1.25rem 2rem; }
+    h1 { font-size: clamp(1.7rem, 6vw, 2.4rem); line-height: 1.1; letter-spacing: -.025em; }
+    #localModelTitle { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    button { font: inherit; border: 0; border-radius: .65rem; min-height: 44px; padding: .6rem 1rem; cursor: pointer; }
+    button:focus-visible { outline: none; text-decoration: underline; background: ButtonFace; color: ButtonText; }
+    button:disabled { opacity: .65; }
+    #localAudioPick, #localModelLoad { background: #193dcc; color: white; }
+    #localAudioPick:focus-visible, #localModelLoad:focus-visible { background: #233495; }
+    .import-actions { display: flex; flex-wrap: wrap; gap: .75rem; }
+    [hidden] { display: none !important; }
+    p, a { overflow-wrap: anywhere; }
+    a:focus-visible { outline: none; text-decoration-thickness: .16em; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Тест импорта из Files</h1>
+    <p>Выбери короткую тестовую запись Voice Memos. MeetRec расшифрует её на iPad и отправит аудио и Markdown в твой cld: meet.</p>
+  <section class="local-model" id="localModel" aria-labelledby="localModelTitle" hidden>
+    <h2 id="localModelTitle">Локальная расшифровка</h2>
+    <p id="localModelStatus" role="status"></p>
+    <button class="small" type="button" id="localModelLoad" aria-describedby="localModelStatus" hidden>Загрузить модель для расшифровки</button>
+    <div class="import-actions" id="localImportActions" hidden>
+      <button class="small" type="button" id="catalogPick" hidden>Подгрузить</button>
+      <button class="small" type="button" id="localAudioPick">Подгрузить файл</button>
+      <button class="small" type="button" id="localAudioResume" hidden>Продолжить обработку</button>
+    </div>
+    <ul id="catalogRecordings" aria-label="Записи MeetRec" hidden></ul>
+    <input id="localAudioFile" type="file" accept="audio/*,.m4a,.mp4,.mp3,.wav,.ogg,.opus,.webm,.flac" aria-label="Аудиофайл" hidden>
+    <p id="localAudioStatus" role="status"></p>
+    <a id="localAudioLink" hidden></a>
+  </section>
+    <p id="unsupported">Импорт из Files доступен в Safari на iPad.</p>
+  </main>
+  <script type="module">
+    import { supportsLocalModel } from './model-storage.mjs';
+    document.querySelector('#unsupported').hidden = supportsLocalModel();
+  </script>
+  <script type="module" src="./model-setup.mjs"></script>
+</body>
+</html>

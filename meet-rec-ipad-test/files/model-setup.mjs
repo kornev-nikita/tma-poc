@@ -1,0 +1,64 @@
+import { modelIsReady, prepareModel, supportsLocalModel } from './model-storage.mjs';
+
+if (supportsLocalModel()) {
+  const section = document.querySelector('#localModel');
+  const button = document.querySelector('#localModelLoad');
+  const status = document.querySelector('#localModelStatus');
+  const imports = document.querySelector('#localImportActions');
+  let loading = false;
+  let checking = false;
+
+  function showReady(ready) {
+    status.textContent = ready ? 'Модель сохранена на iPad' : 'Загрузи модель один раз · около 421 МБ';
+    button.textContent = 'Загрузить модель для расшифровки';
+    button.hidden = ready;
+    imports.hidden = !ready;
+  }
+
+  function showStorageError() {
+    status.textContent = 'Safari ограничил доступ к хранилищу модели';
+    button.hidden = true;
+    imports.hidden = true;
+  }
+
+  async function refresh() {
+    if (loading || checking) return;
+    checking = true;
+    try {
+      showReady(await modelIsReady());
+    } catch {
+      showStorageError();
+    } finally {
+      checking = false;
+      section.hidden = false;
+    }
+  }
+
+  button.addEventListener('click', async () => {
+    if (loading || !supportsLocalModel()) return;
+    loading = button.disabled = true;
+    try {
+      await prepareModel((index, count) => {
+        status.textContent = `Загружаю файл модели ${index} из ${count}`;
+      });
+      showReady(await modelIsReady());
+    } catch (error) {
+      button.textContent = 'Повторить загрузку модели';
+      status.textContent = error.name === 'QuotaExceededError' ?
+        'В хранилище Safari не хватило места для модели' :
+        (error.message || 'Загрузка модели прервалась');
+    } finally {
+      loading = button.disabled = false;
+    }
+  });
+
+  window.addEventListener('pageshow', event => { if (event.persisted) void refresh(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') void refresh();
+  });
+  void refresh();
+  void import('./ipad-import.mjs').then(({ mountImport }) => mountImport(section)).catch(() => {
+    imports.hidden = true;
+    section.querySelector('#localAudioStatus').textContent = 'Не удалось открыть импорт аудио. Обнови страницу';
+  });
+}
