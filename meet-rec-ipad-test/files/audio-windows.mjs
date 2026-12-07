@@ -12,10 +12,10 @@ async function resample(mono, frames, rate) {
   node.buffer = buffer;
   node.connect(output.destination);
   node.start();
-  return (await output.startRendering()).getChannelData(0);
+  return (await output.startRendering()).getChannelData(0).slice();
 }
 
-export async function* audioWindows(file) {
+export async function* audioWindows(file, reportFormat = () => {}) {
   const input = new Input({ formats: [MP4, MP3, WAVE, OGG, WEBM, FLAC], source: new BlobSource(file) });
   try {
     const track = await input.getPrimaryAudioTrack();
@@ -28,6 +28,7 @@ export async function* audioWindows(file) {
     for await (const { buffer } of new AudioBufferSink(track).buffers()) {
       if (!rate) {
         rate = buffer.sampleRate;
+        reportFormat({ rate, channels: buffer.numberOfChannels });
         framesPerWindow = secondsPerWindow * rate;
         window = new Float32Array(framesPerWindow);
       }

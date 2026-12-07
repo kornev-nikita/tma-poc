@@ -20,6 +20,16 @@
     [hidden] { display: none !important; }
     p, a { overflow-wrap: anywhere; }
     a:focus-visible { outline: none; text-decoration-thickness: .16em; }
+    #importProgress { margin: 1.65rem 0 0; border-top: 1px solid GrayText; }
+    #importProgress h2 { font-size: 1.05rem; margin: 1rem 0 .45rem; }
+    #importElapsed { margin: 0 0 .6rem; font-variant-numeric: tabular-nums; }
+    #importSteps { list-style: none; padding: 0; margin: 0; }
+    #importSteps li { padding: .62rem 0; border-bottom: 1px solid GrayText; }
+    .step-line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .2rem .75rem; }
+    .step-label { font-weight: 600; }
+    .step-state { font-size: .86rem; font-variant-numeric: tabular-nums; }
+    .step-detail { display: block; font-size: .86rem; margin-top: .13rem; overflow-wrap: anywhere; }
+    li[aria-current="step"] .step-label { text-decoration: underline; text-underline-offset: .2em; }
   </style>
 </head>
 <body>
@@ -39,6 +49,11 @@
     <input id="localAudioFile" type="file" accept="audio/*,.m4a,.mp4,.mp3,.wav,.ogg,.opus,.webm,.flac" aria-label="Аудиофайл" hidden>
     <p id="localAudioStatus" role="status"></p>
     <a id="localAudioLink" hidden></a>
+    <section id="importProgress" aria-labelledby="importProgressTitle" hidden>
+      <h2 id="importProgressTitle">Этапы импорта</h2>
+      <p id="importElapsed" aria-hidden="true"></p>
+      <ol id="importSteps"></ol>
+    </section>
   </section>
     <p id="unsupported">Импорт из Files доступен в Safari на iPad.</p>
   </main>
@@ -46,6 +61,7 @@
     import { supportsLocalModel } from './model-storage.mjs';
     document.querySelector('#unsupported').hidden = supportsLocalModel();
   </script>
-  <script type="module" src="./model-setup.mjs"></script>
+  <script type="module" src="./files-status.mjs?v=2"></script>
+  <script type="module" src="./model-setup.mjs?v=2"></script>
 </body>
 </html>

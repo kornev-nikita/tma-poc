@@ -9,7 +9,15 @@ export function telegramConnection() {
   return { token, chat };
 }
 
-export class TelegramRejection extends Error {}
+export class TelegramRejection extends Error {
+  constructor(method, code, reason, retryAfter) {
+    super(code === 429 ? 'Telegram просит подождать. Повтори отправку чуть позже' :
+      'Telegram отклонил запрос ' + method);
+    this.code = code;
+    this.reason = reason;
+    this.retryAfter = retryAfter;
+  }
+}
 
 export async function telegram(connection, method, fields, timeout = 30_000) {
   const body = new FormData();
@@ -29,9 +37,14 @@ export async function telegram(connection, method, fields, timeout = 30_000) {
     if (response.status === payload?.error_code && payload.ok === false &&
         Number.isInteger(payload.error_code) && payload.error_code >= 400 && payload.error_code < 500 &&
         payload.error_code !== 408) {
-      throw new TelegramRejection(payload.error_code === 429
-        ? 'Telegram просит подождать. Повтори отправку чуть позже'
-        : 'Telegram отклонил файл. Проверь настройки MeetRec');
+      const knownReasons = [
+        /chat not found/iu, /unauthorized/iu, /bot was kicked/iu, /bot is not a member/iu,
+        /have no rights/iu, /not enough rights/iu, /there is no document/iu, /file must be non-empty/iu,
+        /reply message not found/iu, /file is too big/iu, /too many requests/iu, /request entity too large/iu
+      ];
+      const description = String(payload.description ?? '');
+      const reason = knownReasons.map(pattern => description.match(pattern)?.[0]).find(Boolean) ?? '';
+      throw new TelegramRejection(method, payload.error_code, reason, payload.parameters?.retry_after);
     }
     if (response.ok && payload?.ok === true && payload.result) return payload.result;
   } catch (error) {

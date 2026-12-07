@@ -12,6 +12,7 @@ self.onmessage = async ({ data: pcm }) => {
   processing = true;
   try {
     asr ??= await openAsr();
+    self.postMessage({ phase: 'inference' });
     const result = await asr.transcribe(pcm, 16_000, { returnTimestamps: true });
     self.postMessage({ text: speechText(result) });
   } catch {
@@ -24,9 +25,11 @@ self.onmessage = async ({ data: pcm }) => {
 async function openAsr() {
   const urls = {};
   try {
+    self.postMessage({ phase: 'cache' });
     for (const [key, file] of Object.entries(await readModelFiles({ fromWorker: true }))) {
       urls[key] = URL.createObjectURL(file);
     }
+    self.postMessage({ phase: 'initialize' });
     const { loadParakeet } = await import('./vendor/asr.mjs');
     return await loadParakeet(urls);
   } finally {

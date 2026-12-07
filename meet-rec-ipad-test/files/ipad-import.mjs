@@ -1,6 +1,6 @@
 import { modelIsReady, supportsLocalModel } from './model-storage.mjs';
 import { MAX_AUDIO_BYTES, messageLink, sendDocument, telegramConnection, TelegramRejection,
-  verifyDestination } from './transcript-delivery.mjs';
+  verifyDestination } from './transcript-delivery.mjs?v=2';
 import { CatalogError, deliverTranscript, downloadPart, getRecording, listRecordings } from './catalog.mjs';
 
 const actionLock = 'meetrec-ipad-import';
@@ -86,9 +86,9 @@ function timestamp(seconds) {
     .map(value => String(value).padStart(2, '0')).join(':');
 }
 
-async function* recordingWindows(record, audioWindows) {
+async function* recordingWindows(record, audioWindows, format) {
   if (!record.remote) {
-    yield* audioWindows(record.audio);
+    yield* audioWindows(record.audio, format);
     return;
   }
   for (const part of record.remote.parts) {
@@ -100,21 +100,34 @@ async function* recordingWindows(record, audioWindows) {
 }
 
 async function recognize(record, progress) {
+  progress('Проверяю готовность распознавания', { step: 'decode' });
   if (!await modelIsReady()) throw new Error('Сначала загрузи модель на iPad');
-  const { audioWindows } = await import('./audio-windows.mjs');
+  const { audioWindows } = await import('./audio-windows.mjs?v=2');
   let worker;
   let processed = 0;
   const checkpoint = await transaction('readonly', store => store.get(record.id), 'checkpoints');
   const continuation = checkpoint?.version === 1 ? checkpoint : null;
   const segments = continuation?.segments ?? [];
+  progress('Декодирую аудио', { step: 'decode' });
+  const format = ({ rate, channels }) => progress('Декодирую аудио', {
+    step: 'decode', detail: (rate / 1000).toLocaleString('ru-RU') + ' кГц · каналов ' + channels
+  });
   try {
-    for await (const { offset, pcm } of recordingWindows(record, audioWindows)) {
+    for await (const { offset, pcm } of recordingWindows(record, audioWindows, format)) {
       processed++;
       if (processed <= (continuation?.processed ?? 0)) continue;
       if (!pcm.some(sample => sample !== 0)) continue;
-      progress('Расшифровываю на iPad · ' + timestamp(offset));
-      worker ??= new Worker(new URL('./ipad-asr.mjs', import.meta.url), { type: 'module' });
-      const text = await transcribeWindow(worker, pcm);
+      const duration = (pcm.length / 16_000).toLocaleString('ru-RU', { maximumFractionDigits: 2 });
+      const windowDetail = 'Фрагмент ' + processed + ' · начало ' + timestamp(offset) + ' · ' + duration + ' с';
+      if (!worker) {
+        progress('Запускаю распознавание', { step: 'model' });
+        worker = new Worker(new URL('./ipad-asr.mjs?v=2', import.meta.url), { type: 'module' });
+      }
+      const text = await transcribeWindow(worker, pcm, phase => {
+        if (phase === 'cache') progress('Читаю модель из кэша', { step: 'model' });
+        if (phase === 'initialize') progress('Инициализирую модель', { step: 'model' });
+        if (phase === 'inference') progress('Распознаю речь на iPad', { step: 'speech', detail: windowDetail });
+      });
       if (text) segments.push('[' + timestamp(offset) + '] ' + text);
       await transaction('readwrite', store => store.put({ version: 1, processed, segments }, record.id), 'checkpoints');
     }
@@ -125,15 +138,16 @@ async function recognize(record, progress) {
   return '# ' + record.name + '\n\n' + segments.join('\n\n') + '\n';
 }
 
-function transcribeWindow(worker, pcm) {
+function transcribeWindow(worker, pcm, phase) {
   return new Promise((resolve, reject) => {
     const failed = () => {
       clearTimeout(timeout);
       reject(new Error('Распознавание прервалось. Аудио сохранено на iPad'));
     };
-    const timeout = setTimeout(failed, 300_000);
+    const timeout = setTimeout(() => reject(new Error('Распознавание не ответило за 90 с. Аудио сохранено на iPad')), 90_000);
     worker.onerror = worker.onmessageerror = failed;
     worker.onmessage = ({ data }) => {
+      if (data.phase) { phase(data.phase); return; }
       clearTimeout(timeout);
       if (data.error) reject(new Error(data.error));
       else resolve(data.text);
@@ -171,7 +185,7 @@ async function deliver(record, progress) {
     throw new Error('Настройки чата изменились. Восстанови чат исходной отправки');
   }
   if (record.remote) {
-    progress('Отправляю расшифровку ответом на аудио');
+    progress('Отправляю расшифровку ответом на аудио', { step: 'markdown' });
     try {
       const transcriptId = await deliverTranscript(record.remote.id, transcriptFile(record));
       return save({ ...record, transcriptId, catalogUnconfirmed: false });
@@ -182,14 +196,21 @@ async function deliver(record, progress) {
       throw error;
     }
   }
+  progress('Проверяю чат cld: meet', { step: 'telegram' });
   await verifyDestination(connection);
   record = await save({ ...record, chat: connection.chat });
   if (!record.audioId) {
-    progress('Отправляю аудио в cld: meet');
-    record = await sendStage(record, connection, 'audio', record.audio);
+    progress('Готовлю сохранённое аудио к отправке', { step: 'audio' });
+    const bytes = await record.audio.arrayBuffer();
+    if (!bytes.byteLength || bytes.byteLength !== record.audio.size) {
+      throw new Error('Safari не прочитал сохранённое аудио целиком. Выбери файл ещё раз');
+    }
+    const audio = new File([bytes], record.name, { type: record.audio.type || 'audio/mp4' });
+    progress('Отправляю аудио в cld: meet', { step: 'audio', detail: audio.size.toLocaleString('ru-RU') + ' байт' });
+    record = await sendStage(record, connection, 'audio', audio);
     if (record.uncertain) return record;
   }
-  progress('Отправляю расшифровку ответом на аудио');
+  progress('Отправляю расшифровку ответом на аудио', { step: 'markdown', detail: 'Ответ на аудио №' + record.audioId });
   return sendStage(record, connection, 'transcript', transcriptFile(record), record.audioId);
 }
 
@@ -199,6 +220,7 @@ export async function importFile(file, progress, onRecord) {
     throw new Error('Telegram принимает аудиофайлы до 50 МБ. Выбери файл меньшего размера');
   }
   return withImportLock(async () => {
+    progress('Читаю файл из Files', { step: 'file', detail: cleanName(file.name) + ' · ' + file.size.toLocaleString('ru-RU') + ' байт' });
     const id = await fileId(file);
     let record = await read(id);
     record ??= await save({ id, name: cleanName(file.name), audio: file, created: Date.now() });
@@ -229,6 +251,7 @@ async function processRecord(record, progress, onRecord) {
     await transaction('readwrite', store => store.delete(record.id), 'checkpoints').catch(() => {});
     onRecord(record);
   }
+  progress('Расшифровка сохранена на iPad', { step: 'text', detail: record.transcript.length.toLocaleString('ru-RU') + ' знаков' });
   record = await deliver(record, progress);
   onRecord(record);
   if (record.transcriptId && record.audio) {
@@ -250,7 +273,10 @@ export function mountImport(section) {
   let busy = false;
   let markdownUrl;
 
-  const progress = message => { status.textContent = message; };
+  const progress = (message, detail) => {
+    status.textContent = message;
+    if (detail) section.dispatchEvent(new CustomEvent('meetrec:stage', { detail: { ...detail, message } }));
+  };
   function show(record) {
     latestId = record.id;
     resume.hidden = Boolean(record.transcriptId || record.uncertain);
@@ -264,7 +290,7 @@ export function mountImport(section) {
       link.removeAttribute('download');
       link.textContent = 'Открыть в Telegram';
       link.hidden = false;
-      progress('Расшифровка доставлена в cld: meet');
+      progress('Расшифровка доставлена в cld: meet', { step: 'done', detail: 'Markdown №' + record.transcriptId });
     } else {
       if (record.transcript) {
         const document = transcriptFile(record);
@@ -277,7 +303,7 @@ export function mountImport(section) {
       if (record.catalogUnconfirmed) {
         progress('Жду подтверждения Telegram. Можно проверить статус ещё раз');
       } else if (record.uncertain) {
-        progress('Telegram мог получить файл. Проверь cld: meet. Повтор из MeetRec остановлен');
+        progress('Telegram мог получить файл. Проверь cld: meet. Повтор из MeetRec остановлен', { state: 'uncertain' });
       } else {
         progress(record.transcript ? 'Расшифровка сохранена на iPad' : 'Аудиофайл сохранён на iPad');
       }
@@ -287,9 +313,18 @@ export function mountImport(section) {
   async function run(action) {
     if (busy) return;
     busy = pick.disabled = resume.disabled = catalog.disabled = true;
+    section.dispatchEvent(new CustomEvent('meetrec:stage', { detail: { state: 'start' } }));
     try { await action(); }
-    catch (error) { progress(error.message || 'Обработка прервалась'); }
-    finally { busy = pick.disabled = resume.disabled = catalog.disabled = false; }
+    catch (error) {
+      const detail = error instanceof TelegramRejection
+        ? ['Код Telegram ' + error.code, error.reason, error.retryAfter > 0 ? 'подожди ' + error.retryAfter + ' с' : '']
+          .filter(Boolean).join(' · ')
+        : '';
+      progress(error.message || 'Обработка прервалась', { state: 'error', detail });
+    } finally {
+      section.dispatchEvent(new CustomEvent('meetrec:stage', { detail: { state: 'stop' } }));
+      busy = pick.disabled = resume.disabled = catalog.disabled = false;
+    }
   }
 
   catalog.onclick = () => void run(async () => {
