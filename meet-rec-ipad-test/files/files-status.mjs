@@ -76,6 +76,12 @@ panel.addEventListener('meetrec:stage', ({ detail: event }) => {
   } else if (event.state === 'error' || event.state === 'uncertain') {
     finishActive(event.state === 'error' ? 'Сбой' : 'Нужна сверка', event.detail);
   } else if (event.step && rows.has(event.step)) {
+    if (event.step === 'text' && event.reused) {
+      for (const id of ['file', 'decode', 'model', 'speech']) {
+        const row = rows.get(id);
+        if (row.state.textContent === 'Ожидает') row.state.textContent = 'Пройден ранее';
+      }
+    }
     const next = rows.get(event.step);
     if (active !== next) {
       finishActive('Готово');

@@ -1,6 +1,6 @@
 import { modelIsReady, supportsLocalModel } from './model-storage.mjs';
 import { MAX_AUDIO_BYTES, messageLink, sendDocument, telegramConnection, TelegramRejection,
-  verifyDestination } from './transcript-delivery.mjs?v=2';
+  verifyDestination } from './transcript-delivery.mjs?v=3';
 import { CatalogError, deliverTranscript, downloadPart, getRecording, listRecordings } from './catalog.mjs';
 
 const actionLock = 'meetrec-ipad-import';
@@ -73,10 +73,27 @@ function cleanName(name) {
   return name.replace(/[\u0000-\u001f\u007f/\\]/gu, ' ').trim().slice(0, 100) || 'Запись из Files';
 }
 
-async function fileId(file) {
-  const bytes = await file.arrayBuffer();
+async function fileId(bytes) {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   return 'file:' + Array.from(hash, value => value.toString(16).padStart(2, '0')).join('');
+}
+
+async function localAudio(record) {
+  if (record.audioBytes instanceof ArrayBuffer && record.audioBytes.byteLength > 0) {
+    return new File([record.audioBytes], record.name, { type: record.audioType });
+  }
+  try {
+    const bytes = await record.audio?.arrayBuffer();
+    if (bytes?.byteLength && bytes.byteLength === record.audio.size) {
+      return new File([bytes], record.name, { type: record.audio.type || 'audio/mp4' });
+    }
+  } catch {
+    // Older versions saved a File backed by the system picker. Safari can
+    // reopen the record after its backing file has become unavailable.
+  }
+  throw new Error(record.transcript
+    ? 'Выбери исходный файл ещё раз. Сохранённая расшифровка будет использована'
+    : 'Safari потерял доступ к аудио. Выбери исходный файл ещё раз');
 }
 
 function timestamp(seconds) {
@@ -88,7 +105,7 @@ function timestamp(seconds) {
 
 async function* recordingWindows(record, audioWindows, format) {
   if (!record.remote) {
-    yield* audioWindows(record.audio, format);
+    yield* audioWindows(await localAudio(record), format);
     return;
   }
   for (const part of record.remote.parts) {
@@ -102,7 +119,7 @@ async function* recordingWindows(record, audioWindows, format) {
 async function recognize(record, progress) {
   progress('Проверяю готовность распознавания', { step: 'decode' });
   if (!await modelIsReady()) throw new Error('Сначала загрузи модель на iPad');
-  const { audioWindows } = await import('./audio-windows.mjs?v=2');
+  const { audioWindows } = await import('./audio-windows.mjs?v=3');
   let worker;
   let processed = 0;
   const checkpoint = await transaction('readonly', store => store.get(record.id), 'checkpoints');
@@ -121,7 +138,7 @@ async function recognize(record, progress) {
       const windowDetail = 'Фрагмент ' + processed + ' · начало ' + timestamp(offset) + ' · ' + duration + ' с';
       if (!worker) {
         progress('Запускаю распознавание', { step: 'model' });
-        worker = new Worker(new URL('./ipad-asr.mjs?v=2', import.meta.url), { type: 'module' });
+        worker = new Worker(new URL('./ipad-asr.mjs?v=3', import.meta.url), { type: 'module' });
       }
       const text = await transcribeWindow(worker, pcm, phase => {
         if (phase === 'cache') progress('Читаю модель из кэша', { step: 'model' });
@@ -201,11 +218,7 @@ async function deliver(record, progress) {
   record = await save({ ...record, chat: connection.chat });
   if (!record.audioId) {
     progress('Готовлю сохранённое аудио к отправке', { step: 'audio' });
-    const bytes = await record.audio.arrayBuffer();
-    if (!bytes.byteLength || bytes.byteLength !== record.audio.size) {
-      throw new Error('Safari не прочитал сохранённое аудио целиком. Выбери файл ещё раз');
-    }
-    const audio = new File([bytes], record.name, { type: record.audio.type || 'audio/mp4' });
+    const audio = await localAudio(record);
     progress('Отправляю аудио в cld: meet', { step: 'audio', detail: audio.size.toLocaleString('ru-RU') + ' байт' });
     record = await sendStage(record, connection, 'audio', audio);
     if (record.uncertain) return record;
@@ -221,9 +234,17 @@ export async function importFile(file, progress, onRecord) {
   }
   return withImportLock(async () => {
     progress('Читаю файл из Files', { step: 'file', detail: cleanName(file.name) + ' · ' + file.size.toLocaleString('ru-RU') + ' байт' });
-    const id = await fileId(file);
+    const audioBytes = await file.arrayBuffer();
+    if (!audioBytes.byteLength || audioBytes.byteLength !== file.size) {
+      throw new Error('Safari не прочитал файл целиком. Выбери его ещё раз в Files');
+    }
+    const id = await fileId(audioBytes);
     let record = await read(id);
-    record ??= await save({ id, name: cleanName(file.name), audio: file, created: Date.now() });
+    record ??= { id, name: cleanName(file.name), created: Date.now() };
+    if (!record.transcriptId && !record.audioId && !record.audioBytes) {
+      const { audio: legacyAudio, ...metadata } = record;
+      record = await save({ ...metadata, audioBytes, audioType: file.type || 'audio/mp4' });
+    }
     return processRecord(record, progress, onRecord);
   });
 }
@@ -245,17 +266,20 @@ function importRecording(recordingId, progress, onRecord) {
 
 async function processRecord(record, progress, onRecord) {
   onRecord(record);
+  const reused = Boolean(record.transcript);
   if (!record.transcript) {
     const transcript = await recognize(record, progress);
     record = await save({ ...record, transcript });
     await transaction('readwrite', store => store.delete(record.id), 'checkpoints').catch(() => {});
     onRecord(record);
   }
-  progress('Расшифровка сохранена на iPad', { step: 'text', detail: record.transcript.length.toLocaleString('ru-RU') + ' знаков' });
+  progress('Расшифровка сохранена на iPad', {
+    step: 'text', reused, detail: record.transcript.length.toLocaleString('ru-RU') + ' знаков'
+  });
   record = await deliver(record, progress);
   onRecord(record);
-  if (record.transcriptId && record.audio) {
-    const { audio, ...receipt } = record;
+  if (record.transcriptId && (record.audioBytes || record.audio)) {
+    const { audio, audioBytes, audioType, ...receipt } = record;
     await save(receipt);
   }
   return record;
