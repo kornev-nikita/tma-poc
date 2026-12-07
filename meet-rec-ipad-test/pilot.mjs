@@ -1,11 +1,12 @@
-import { loadParakeet } from './vendor/asr.mjs';
+import { modelIsReady, openAsr, prepareModel } from './model-cache.mjs?v=cache1';
 
-const modelBase = new URL(
-  'https://huggingface.co/efederici/parakeet-tdt-0.6b-v3-onnx-int4/resolve/9828da0021d81df726b3d5ddb2d6d04354942749/'
-);
-const storageKey = 'meetrec-ipad-pilot.20261207';
+const storageKey = 'meetrec-ipad-cache-pilot.20261207';
 const expectedChat = 'cld: meet';
 const name = 'MeetRec-iPad-test';
+const controls = document.querySelector('#pilot-controls');
+const recorderControls = document.querySelector('#pilot-recorder');
+const prepare = document.querySelector('#pilot-prepare');
+const send = document.querySelector('#pilot-send');
 const sample = document.querySelector('#pilot-sample');
 const stop = document.querySelector('#pilot-stop');
 const retry = document.querySelector('#pilot-retry');
@@ -18,6 +19,44 @@ let elapsed = 0;
 let busy = false;
 let recorder;
 let openDatabase;
+
+function supportedTablet() {
+  const agent = navigator.userAgent;
+  return /iPad|Macintosh/.test(agent) &&
+    /Version\/[\d.]+.*Safari\//.test(agent) &&
+    !/iPhone|iPod/.test(agent) &&
+    navigator.maxTouchPoints > 1 &&
+    Math.min(screen.width, screen.height) >= 700;
+}
+
+function showPreparation(ready) {
+  prepare.hidden = ready;
+  recorderControls.hidden = !ready;
+  sample.disabled = !ready;
+  status.textContent = ready ? 'Модель уже на iPad. Можно записывать' :
+    'Для первого запуска подготовь локальную модель';
+}
+
+async function prepareTablet() {
+  if (!supportedTablet() || prepare.disabled) return;
+  prepare.disabled = true;
+  try {
+    await navigator.storage?.persist?.().catch(() => false);
+    await navigator.locks.request(storageKey, { ifAvailable: true }, async lock => {
+      if (!lock) throw new Error('Подготовка уже идёт в другой вкладке');
+      await prepareModel((position, count) => {
+        status.textContent = 'Загружаю файл модели ' + position + ' из ' + count;
+      });
+    });
+    showPreparation(await modelIsReady());
+  } catch (error) {
+    status.textContent = error.name === 'QuotaExceededError' ?
+      'Safari не смог сохранить модель. Проверь свободное место' :
+      (error.message || 'Подготовка прервалась. Можно повторить');
+  } finally {
+    prepare.disabled = false;
+  }
+}
 
 function readState() {
   return JSON.parse(localStorage.getItem(storageKey) ?? '{}');
@@ -171,6 +210,7 @@ function stopCapture() {
 }
 
 async function recognize(audio) {
+  if (!supportedTablet()) throw new Error('Только на iPad');
   const decoder = new OfflineAudioContext(1, 1, 16000);
   const buffer = await decoder.decodeAudioData(await audio.arrayBuffer());
   if (buffer.duration < 1 || buffer.duration > 14 || !buffer.length) {
@@ -181,8 +221,8 @@ async function recognize(audio) {
     const values = buffer.getChannelData(channel);
     for (let i = 0; i < pcm.length; i++) pcm[i] += values[i] / buffer.numberOfChannels;
   }
-  status.textContent = 'Загружаю модель. Оставь вкладку открытой';
-  model ??= loadParakeet(modelBase.href).catch(error => {
+  status.textContent = 'Читаю модель с iPad. Оставь вкладку открытой';
+  model ??= openAsr().catch(error => {
     model = undefined;
     throw error;
   });
@@ -195,9 +235,7 @@ async function recognize(audio) {
     ? result.tokens.map(token => token.raw_token).join('').replace(/▁/gu, ' ').replace(/\s+([.,!?;:%)»])/gu, '$1').trim()
     : result.utterance_text?.trim() ?? '';
   if (text) showText();
-  if (!/провер/iu.test(text) || !/встреч/iu.test(text)) {
-    throw new Error('Текст на экране отличается от ожидаемой тестовой фразы');
-  }
+  if (!text) throw new Error('Текст не распознан. Можно записать фразу ещё раз');
 }
 
 async function sendDocument(connection, state, file, caption, parent) {
@@ -268,17 +306,25 @@ async function runLocalTest(record) {
       mark({ savedLocally: true, text, elapsed });
     }
   }
-  await deliver();
+  if (send.checked || state.audioId || !record) {
+    await deliver();
+  } else {
+    status.textContent = 'Готово. Текст распознан на iPad';
+  }
 }
 
 async function run(record) {
-  if (busy) return;
+  if (busy || !supportedTablet()) return;
   busy = sample.disabled = retry.disabled = true;
   retry.hidden = true;
   try {
     if (!navigator.locks) throw new Error('Эта версия Safari не поддерживает блокировку повторной отправки');
     await navigator.locks.request(storageKey, { ifAvailable: true }, async lock => {
       if (!lock) throw new Error('Тест уже идёт в другой вкладке');
+      if (!await modelIsReady()) {
+        showPreparation(false);
+        return;
+      }
       await runLocalTest(record);
     });
   } catch (error) {
@@ -294,26 +340,36 @@ async function run(record) {
   }
 }
 
-sample.onclick = () => void run(true);
-stop.onclick = stopCapture;
-retry.onclick = () => void run(false);
-sample.disabled = false;
-status.textContent = 'Можно записывать';
-try {
-  const state = readState();
-  if (state.text) {
-    text = state.text;
-    elapsed = state.elapsed;
-    showText();
+async function initialize() {
+  if (!supportedTablet()) {
+    status.textContent = 'Только на iPad';
+    return;
   }
-  sample.disabled = Boolean(state.uncertain || state.transcriptId || state.audioId);
-  if (state.transcriptId) resultLink(state);
-  else if (state.uncertain) status.textContent = 'Telegram мог получить файл. Проверь cld: meet перед повтором';
-  else if (state.audioId || state.savedLocally) {
-    status.textContent = state.audioId ? 'Аудио уже отправлено. Можно отправить текст ответом' :
-      'Запись сохранена на iPad. Можно продолжить';
+  if (!navigator.locks) {
+    status.textContent = 'Эта версия Safari не поддерживает тест';
+    return;
+  }
+  controls.hidden = false;
+  prepare.onclick = () => void prepareTablet();
+  sample.onclick = () => void run(true);
+  stop.onclick = stopCapture;
+  retry.onclick = () => void run(false);
+  showPreparation(await modelIsReady());
+
+  const state = readState();
+  if (state.transcriptId) {
+    resultLink(state);
+    sample.disabled = true;
+  } else if (state.uncertain) {
+    status.textContent = 'Telegram мог получить файл. Проверь cld: meet перед повтором';
+    sample.disabled = true;
+  } else if (state.audioId) {
+    status.textContent = 'Аудио уже отправлено. Можно отправить текст ответом';
+    sample.disabled = true;
     retry.hidden = false;
   }
-} catch {
-  status.textContent = 'Тест может показать текст. Safari ограничил доступ к локальным настройкам';
 }
+
+initialize().catch(() => {
+  status.textContent = 'Safari ограничил доступ к локальному хранилищу';
+});

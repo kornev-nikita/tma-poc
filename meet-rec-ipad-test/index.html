@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self' https://cdn.jsdelivr.net https://huggingface.co https://*.huggingface.co https://*.hf.co https://api.telegram.org; media-src 'self' blob:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self' blob: https://cdn.jsdelivr.net https://huggingface.co https://*.huggingface.co https://*.hf.co https://api.telegram.org; media-src 'self' blob:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'">
   <title>MeetRec · тест на iPad</title>
   <style>
     :root { color-scheme: light dark; font: 17px/1.55 system-ui; }
@@ -20,13 +20,18 @@
 <body>
   <main>
     <h1>MeetRec · тест на iPad</h1>
-    <p>Нажми «Записать пример» и скажи «Проверка записи встречи». Safari сохранит запись и расшифрует её на iPad. При первом запуске загрузится около 420 МБ.</p>
-    <p>Когда MeetRec уже настроен в Safari, тест отправит аудио и расшифровку в <code>cld: meet</code>.</p>
-    <button type="button" id="pilot-sample" disabled>Записать пример</button>
-    <button type="button" id="pilot-stop" hidden>Остановить и расшифровать</button>
-    <button type="button" id="pilot-retry" hidden>Продолжить</button>
-    <button type="button" id="pilot-save" hidden>Скачать текст</button>
-    <p id="pilot-status" role="status">Загружаю страницу</p>
+    <p id="pilot-status" role="status">Проверяю устройство</p>
+    <section id="pilot-controls" hidden>
+      <p>Запиши короткую фразу «Проверка записи встречи». Модель для Safari загружается один раз, около 421 МБ.</p>
+      <button type="button" id="pilot-prepare" hidden>Подготовить локальную расшифровку</button>
+      <div id="pilot-recorder" hidden>
+        <p><label><input type="checkbox" id="pilot-send"> Отправить этот пример в cld: meet</label></p>
+        <button type="button" id="pilot-sample" disabled>Записать пример</button>
+        <button type="button" id="pilot-stop" hidden>Остановить и расшифровать</button>
+        <button type="button" id="pilot-retry" hidden>Продолжить отправку</button>
+        <button type="button" id="pilot-save" hidden>Скачать текст</button>
+      </div>
+    </section>
     <p id="pilot-output" hidden></p>
   </main>
   <footer>
@@ -34,6 +39,6 @@
     <a href="https://huggingface.co/efederici/parakeet-tdt-0.6b-v3-onnx-int4/tree/9828da0021d81df726b3d5ddb2d6d04354942749">Сборка ONNX INT4</a> ·
     <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>
   </footer>
-  <script type="module" src="pilot.mjs"></script>
+  <script type="module" src="pilot.mjs?v=cache1"></script>
 </body>
 </html>
