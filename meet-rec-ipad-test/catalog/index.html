@@ -1,0 +1,820 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f4f5f1">
+<meta name="apple-mobile-web-app-title" content="MeetRec тест">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-64.png">
+<title>MeetRec — тест каталога</title>
+<style>
+  :root {
+    --bg: #f4f5f1; --card: #fff; --line: #d7ddd7; --text: #192622; --dim: #51635b;
+    --accent: #285649; --ok: #2b7d61; --warn: #866119; --bad: #a62934;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#18231f; --card:#23342d; --line:#40584e; --text:#edf5ed; --dim:#b4c7bc;
+      --accent:#386a5d; --ok:#70c8a8; --warn:#eecc78; --bad:#a62934; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; -webkit-text-size-adjust: 100%; }
+  main { max-width: 520px; margin: 0 auto; padding: calc(env(safe-area-inset-top) + 26px) 20px calc(env(safe-area-inset-bottom) + 78px); }
+  h1 { font-size: 31px; font-weight: 650; line-height:1.05; letter-spacing:-.04em; margin: 0 0 24px; }
+  .sub { color: var(--dim); font-size: 14px; margin: 0 0 20px; }
+  .rec { display: grid; grid-template-columns:1fr auto; align-items:center; gap: 20px 10px; padding: 18px 0 16px; border-block:1px solid var(--line); }
+  .meter { grid-column:1 / -1; }
+  #btn { min-height: 54px; border-radius: 13px; border: 0; padding:12px 18px; background: var(--accent); color: #fff;
+    font: inherit; font-weight:650; touch-action: manipulation; justify-self:end; }
+  #btn.on { background: var(--bad); }
+  #btn:disabled { opacity: .45; }
+  #btn.setup { background: #3a3a3f; box-shadow: 0 0 0 10px rgba(255,255,255,.06); font-size: 17px; }
+  #clock { font-size:44px; font-weight:510; line-height:1; font-variant-numeric:tabular-nums; letter-spacing:-.04em; }
+  .meter { width: 100%; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+  .meter i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .1s linear; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 14px 0 16px; }
+  .stat { padding: 0 0 9px; border-bottom:1px solid var(--line); }
+  .stat b { display: block; font-size: 22px; font-weight: 600; }
+  .stat span { color: var(--dim); font-size: 12px; }
+  .row { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 14px; margin: 6px 0; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; }
+  .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
+  .note { display: flex; gap: 8px; margin: 18px 0 8px; }
+  .note input { flex: 1; min-width: 0; }
+  input, button.small { font: inherit; font-size: 16px; color: var(--text); background: var(--card); border: 1px solid var(--line);
+    border-radius: 10px; padding: 10px 12px; }
+  button.small { background: var(--line); }
+  button:focus-visible, input:focus-visible, summary:focus-visible { outline:2px solid var(--ok); outline-offset:3px; }
+  .meeting-title { width:100%; margin-bottom:12px; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition:none !important; } }
+  #log { list-style: none; margin: 14px 0 0; padding: 0; font-size: 13px; color: var(--dim); }
+  #log li { padding: 5px 0; border-top: 1px solid var(--line); }
+  details { margin-top: 22px; background: var(--card); border-radius: 12px; padding: 12px 14px; }
+  summary { cursor: pointer; color: var(--dim); }
+  label { display: block; font-size: 13px; color: var(--dim); margin: 12px 0 4px; }
+  label input { width: 100%; }
+  .hint { color: var(--dim); font-size: 13px; margin-top: 10px; }
+  .local-model { border-top: 1px solid var(--line); margin-top: 22px; padding-top: 14px; }
+  .local-model h2 { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+  .local-model p { color: var(--dim); font-size: 14px; margin: 0; }
+  .local-model .small { min-height: 44px; margin-top: 10px; }
+  .local-model .small:focus-visible { outline: none; text-decoration: underline; background: var(--card); }
+  .local-model .small:disabled { opacity: .65; }
+  .local-model .import-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0 8px; }
+  .local-model .import-actions[hidden] { display: none; }
+  .local-model .import-actions .small { margin: 0; }
+  #catalogRecordings { list-style: none; padding: 0; margin: 0 0 8px; }
+  #catalogRecordings .small { width: 100%; text-align: left; }
+  .local-model a { color: var(--text); text-underline-offset: .2em; }
+  .local-model a:focus-visible { outline: none; text-decoration-thickness: .14em; }
+  #wakeRow { cursor: pointer; }
+  #bar { position: fixed; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom) + 12px); max-width: 456px; margin: 0 auto;
+    border-radius: 14px; overflow: hidden; background: #2a2a2d; color: #fff; font-size: 15px; font-weight: 500;
+    box-shadow: 0 6px 24px rgba(0,0,0,.45); transform: translateY(160%); transition: transform .25s ease; }
+  #bar.show { transform: none; }
+  #bar i { position: absolute; inset: 0 auto 0 0; width: 0; background: rgba(255,122,0,.35); transition: width .2s linear; }
+  #bar span { position: relative; display: block; padding: 14px 16px; }
+  #bar.done { background: #1f6b3a; } #bar.done i { width: 0 !important; }
+  #bar.err { background: #7a2420; }
+  #nosleep { position: fixed; width: 1px; height: 1px; opacity: .01; pointer-events: none; left: 0; top: 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>MeetRec — тест каталога</h1>
+  <input id="meetingTitle" class="meeting-title" aria-label="Название встречи" placeholder="Название встречи" maxlength="72">
+
+  <div class="rec">
+    <div id="clock">00:00</div>
+    <button id="btn">Начать</button>
+    <div class="meter"><i id="lvl"></i></div>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><b id="sParts">0</b><span>кусков</span></div>
+    <div class="stat"><b id="sSent">0</b><span>отправлено</span></div>
+    <div class="stat"><b id="sQueue">0</b><span>в очереди</span></div>
+  </div>
+
+  <div class="row" id="wakeRow"><span class="dot" id="dWake"></span><span id="tWake">экран: удержание включится при старте</span></div>
+  <div class="row"><span class="dot" id="dNet"></span><span id="tNet">связь с Telegram: не проверялась</span></div>
+
+  <div class="note">
+    <input id="noteText" aria-label="Сообщение агенту" placeholder="Сообщение агенту" enterkeyhint="send">
+    <button class="small" id="noteBtn">Сохранить</button>
+  </div>
+  <p class="hint" id="noteStatus">Сообщение сохранится с таймкодом, даже если агент не подключён</p>
+
+  <section class="local-model" id="localModel" aria-labelledby="localModelTitle" hidden>
+    <h2 id="localModelTitle">Локальная расшифровка</h2>
+    <p id="localModelStatus" role="status"></p>
+    <button class="small" type="button" id="localModelLoad" aria-describedby="localModelStatus" hidden>Загрузить модель для расшифровки</button>
+    <div class="import-actions" id="localImportActions" hidden>
+      <button class="small" type="button" id="catalogPick">Подгрузить</button>
+      <button class="small" type="button" id="localAudioPick">Подгрузить файл</button>
+      <button class="small" type="button" id="localAudioResume" hidden>Продолжить обработку</button>
+    </div>
+    <ul id="catalogRecordings" aria-label="Записи MeetRec" hidden></ul>
+    <input id="localAudioFile" type="file" accept="audio/*,.m4a,.mp4,.mp3,.wav,.ogg,.opus,.webm,.flac" aria-label="Аудиофайл" hidden>
+    <p id="localAudioStatus" role="status"></p>
+    <a id="localAudioLink" hidden></a>
+  </section>
+
+  <details>
+    <summary>Журнал записи</summary>
+    <ul id="log"></ul>
+  </details>
+  <details>
+    <summary>Локальные части аудио</summary>
+    <button type="button" class="small" id="listSavedAudio">Показать сохранённые части</button>
+    <ul id="savedAudio"></ul>
+  </details>
+
+  <details id="cfg">
+    <summary>Настройки</summary>
+    <label>Токен бота<input id="cToken" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <label>Чат (chat_id)<input id="cChat" inputmode="numeric" autocomplete="off"></label>
+    <label>Длина куска, с<input id="cChunk" inputmode="numeric"></label>
+    <button class="small" id="cSave" style="margin-top:12px">Сохранить</button>
+    <p class="hint">Токен хранится только в этом браузере. Ссылка настройки из «cld: meet» заполняет поля сама</p>
+  </details>
+</main>
+<div id="bar"><i id="barFill"></i><span id="barText"></span></div>
+<video id="nosleep" playsinline muted loop preload="auto" src="data:video/mp4;base64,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"></video>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const store = {
+    get(k, d) { try { return localStorage.getItem('meetrec.staging.' + k) ?? ((k === 'token' || k === 'chat') ? localStorage.getItem('meetrec.' + k) : null) ?? d; } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem('meetrec.staging.' + k, v); } catch (e) {} },
+  };
+
+  // Ссылка настройки: …#t=ТОКЕН&c=ЧАТ — сохранить и убрать из адресной строки
+  if (location.hash.length > 1) {
+    const p = new URLSearchParams(location.hash.slice(1));
+    if (p.get('t')) store.set('token', p.get('t'));
+    if (p.get('c')) store.set('chat', p.get('c'));
+    for (const [param, role] of [['mrread', 'read'], ['mrpublish', 'publish']]) {
+      if (/^[A-Za-z0-9_-]{32,128}$/.test(p.get(param) ?? '')) store.set('catalog.' + role, p.get(param));
+    }
+    history.replaceState(null, '', location.pathname);
+  }
+  // куски по 60 с с 28.10.2026 (было 150; Никита: «увеличим частоту до минуты»): сохранённое 150 — прежнее умолчание, переводится один раз
+  if (store.get('chunk', '') === '150' && !store.get('chunk60', '')) { store.set('chunk', '60'); store.set('chunk60', '1'); }
+  const cfg = () => ({ token: store.get('token', ''), chat: store.get('chat', ''), chunk: Math.max(30, +store.get('chunk', 60) || 60) });
+  $('cToken').value = cfg().token; $('cChat').value = cfg().chat; $('cChunk').value = cfg().chunk;
+  $('cSave').onclick = () => {
+    store.set('token', $('cToken').value.trim()); store.set('chat', $('cChat').value.trim()); store.set('chunk', $('cChunk').value.trim());
+    $('cfg').open = false; $('bar').className = ''; checkBot();
+  };
+
+  const pad = n => String(n).padStart(2, '0');
+  const hms = d => `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const stamp = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
+  const log = t => { const li = document.createElement('li'); li.textContent = `${hms(new Date())} ${t}`; $('log').prepend(li); while ($('log').children.length > 30) $('log').lastChild.remove(); };
+  const setDot = (dot, txt, cls, text) => { $(dot).className = 'dot ' + cls; $(txt).textContent = text; };
+
+  // Очередь отправки: куски и заметки строго по порядку, при сбое — повтор. XHR, а не fetch: у него есть прогресс загрузки
+  const queue = []; let sending = false, finalPending = false, barTimer = 0, retryTimer = 0;
+  const senderLock = 'meetrec-staging-outbox-sender';
+  const uploadTimeout = 180000, maxPartRetries = 2;
+  let reconcileOnPump = Boolean(navigator.locks), pumpRequested = false;
+  let db, storageReady=false, storageError=false, retainedErrors=0, closing=false;
+  let persistTail=Promise.resolve(), pendingWrites=0;
+  const localOnly=[];
+  const exportedUrls=[];
+  const storeName='outbox';
+  let storedEntries=[], displayedMeeting=null;
+  let catalogBusy=false, catalogTimer;
+  async function publishCompletedRecordings() {
+    if (catalogBusy || !storageReady || !navigator.onLine || !store.get('catalog.publish', '')) return;
+    catalogBusy=true;
+    clearTimeout(catalogTimer);
+    try {
+      const { catalogAvailable, publishRecording } = await import('./catalog.mjs');
+      if (!catalogAvailable(true)) return;
+      const entries=await readMetadata();
+      const stops=entries.filter(row=>row.wire?.kind==='stop' && row.state==='confirmed' &&
+        row.chat===cfg().chat && !row.catalogPublished);
+      for (const stop of stops) {
+        if (await publishRecording(entries,stop,cfg().chat)) {
+          await dbRequest('readwrite',outbox=>{
+            const request=outbox.get(stop.id);
+            request.onsuccess=()=>{
+              if (request.result?.telegram_message_id===stop.telegram_message_id) {
+                outbox.put({...request.result,catalogPublished:true});
+              }
+            };
+            return request;
+          });
+        }
+      }
+    } catch {
+      catalogTimer=setTimeout(()=>void publishCompletedRecordings(),60_000);
+    } finally { catalogBusy=false; }
+  }
+  const meetingOf = item => item.wire?.meta?.meeting_id || item.meeting_id;
+  const isPart = item => Number.isInteger(item.part);
+  const effective = item => localOnly.includes(item) ? 'volatile' : item.state;
+  function metadata({blob,audioData,...item}) {
+    return {...item,bytes:blob?.size ?? audioData?.byteLength ?? item.bytes ?? 0};
+  }
+  const recoverablePart = item => item.chat===cfg().chat && isPart(item) && item.bytes>0
+    && item.wire?.kind==='chunk' && Boolean(meetingOf(item)) && Boolean(globalThis.crypto?.subtle);
+  function recoverInterrupted(item, now) {
+    if (item.state!=='sending' || !recoverablePart(metadata(item))) return item;
+    // Older pages did not take the sender lock. Allow their request to time out
+    // before recovering a part that predates the lock.
+    if (!item.senderLocked) {
+      if (!Number.isFinite(item.recoverAfter)) return {...item,recoverAfter:now+uploadTimeout};
+      if (item.recoverAfter>now) return item;
+    }
+    const attempts=item.retryAttempts || 0;
+    if (attempts>=maxPartRetries)
+      return {...item,state:'unknown',reason:'Исчерпаны повторы прерванной отправки'};
+    return {...item,state:'queued',retryAttempts:attempts+1,retryAt:0,server_code:null,
+      reason:'Предыдущая отправка прервалась'};
+  }
+  function readMetadata(recover = false) {
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction(storeName,recover?'readwrite':'readonly');
+      const outbox=tx.objectStore(storeName), req=outbox.openCursor(), items=[];
+      const interrupted=[], stopped=new Set();
+      const now=Date.now();
+      req.onsuccess=()=>{
+        const cursor=req.result;
+        if (cursor) {
+          const item=cursor.value, row=metadata(item);
+          if (recover && item.state==='sending' && recoverablePart(row))
+            interrupted.push({item,index:items.length});
+          if (item.state==='confirmed' && item.wire?.kind==='stop') stopped.add(meetingOf(item));
+          items.push(row);
+          cursor.continue();
+          return;
+        }
+        for (const {item,index} of interrupted) {
+          // A legacy page may already have sent Stop past this part. The
+          // importer rejects a first arrival after Stop, so keep that audio
+          // available for manual recovery and preserve the original Stop.
+          const next=stopped.has(meetingOf(item))
+            ? {...item,state:'unknown',reason:'Завершение уже отправлено. Локальная часть сохранена'}
+            : recoverInterrupted(item,now);
+          if (next!==item) outbox.put(next);
+          items[index]=metadata(next);
+        }
+      };
+      tx.oncomplete=()=>resolve(items);
+      tx.onabort=()=>reject(tx.error || new Error('Чтение журнала прервано'));
+      tx.onerror=()=>reject(tx.error);
+    });
+  }
+  function refreshCounts() {
+    const entries=[...storedEntries,...localOnly].filter(it=>meetingOf(it)===displayedMeeting);
+    const parts=entries.filter(isPart);
+    $('sParts').textContent=rec ? part : Math.max(0,...parts.map(it=>it.part));
+    $('sSent').textContent=parts.filter(it=>it.state==='confirmed').length;
+    $('sQueue').textContent=queue.length;
+    return entries;
+  }
+  function openAudioStore() {
+    if (!globalThis.indexedDB) return Promise.reject(new Error('IndexedDB недоступна'));
+    return new Promise((resolve,reject)=>{
+      const req=indexedDB.open('meetrec-staging-recordings-v1',1);
+      req.onupgradeneeded=()=>req.result.createObjectStore(storeName,{keyPath:'id',autoIncrement:true});
+      req.onsuccess=()=>resolve(req.result);
+      req.onerror=()=>reject(req.error);
+      req.onblocked=()=>reject(new Error('Хранилище заблокировано'));
+    });
+  }
+  function dbRequest(mode,operation) {
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction(storeName,mode);
+      const req=operation(tx.objectStore(storeName));
+      tx.oncomplete=()=>resolve(req.result);
+      tx.onabort=()=>reject(tx.error || new Error('Запись в хранилище прервана'));
+      tx.onerror=()=>reject(tx.error);
+    });
+  }
+  function claim(item, locked) {
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction(storeName,'readwrite'), outbox=tx.objectStore(storeName), req=outbox.get(item.id);
+      let granted=false, current;
+      req.onsuccess=()=>{
+        current=req.result;
+        if (current?.state!=='queued' || current.retryAt>Date.now()) return;
+        current={...current,state:'sending',senderLocked:locked};
+        outbox.put(current);
+        granted=true;
+      };
+      tx.oncomplete=()=>resolve({granted,current});
+      tx.onabort=()=>reject(tx.error || new Error('Хранилище прервало отправку'));
+      tx.onerror=()=>reject(tx.error);
+    });
+  }
+  async function toDisk({blob,...item}) {
+    if (!blob) return item;
+    return {...item,audioData:await blob.arrayBuffer(),audioType:blob.type};
+  }
+  function fromDisk({audioData,audioType,...item}) {
+    if (audioData instanceof ArrayBuffer) {
+      return {...item,blob:new Blob([audioData],{type:audioType})};
+    }
+    return item;
+  }
+  async function saveState(item,state,extra={}) {
+    await dbRequest('readwrite',outbox=>outbox.put({...item,state,...extra}));
+    const entry=storedEntries.find(row=>row.id===item.id);
+    Object.assign(entry,{state,...extra});
+  }
+  $('listSavedAudio').onclick=async ()=>{
+    let items;
+    try { items=[...(db ? await readMetadata() : []),...localOnly.map(metadata)]; }
+    catch { items=localOnly.map(metadata); }
+    for (const url of exportedUrls.splice(0)) URL.revokeObjectURL(url);
+    $('savedAudio').replaceChildren();
+    for (const it of items) {
+      if (!it.bytes || !isPart(it)) continue;
+      const li=document.createElement('li'), prepare=document.createElement('button');
+      prepare.type='button'; prepare.className='small';
+      prepare.textContent=`${it.name} · ${it.bytes} Б`;
+      prepare.onclick=async ()=>{
+        try {
+          const stored=it.id==null
+            ? localOnly.find(row=>row.part===it.part && meetingOf(row)===meetingOf(it))
+            : fromDisk(await dbRequest('readonly',s=>s.get(it.id)));
+          if (!stored?.blob?.size) throw new Error('Файл недоступен');
+          const a=document.createElement('a');
+          a.href=URL.createObjectURL(stored.blob); exportedUrls.push(a.href);
+          a.download=it.name; a.textContent=`Скачать ${it.name}`; prepare.replaceWith(a);
+        } catch { prepare.textContent='Не прочитано · повторить'; }
+      };
+      li.append(prepare); $('savedAudio').append(li);
+    }
+  };
+  const api = (method, body, onprog) => new Promise((res, rej) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', `https://api.telegram.org/bot${cfg().token}/${method}`);
+    x.timeout = uploadTimeout;
+    if (onprog) x.upload.onprogress = e => { if (e.lengthComputable) onprog(e.loaded / e.total); };
+    x.onload = () => { let j; try { j = JSON.parse(x.responseText); } catch (e) { return rej(new Error('ответ не JSON')); }
+      j.ok ? res(j.result) : rej(Object.assign(new Error(j.description || 'ошибка Telegram'),
+        {code:j.error_code || x.status,retryAfter:j.parameters?.retry_after})); };
+    x.onerror = () => rej(new Error('нет связи')); x.ontimeout = () => rej(new Error('таймаут'));
+    x.send(body || null);
+  });
+
+  // Полоса внизу: после «Стоп» — загрузка последнего куска и «можно закрывать»; во время записи — только если копятся неотправленные
+  function bar(text, cls, frac) {
+    clearTimeout(barTimer);
+    $('bar').className = 'show ' + (cls || ''); $('barText').textContent = text;
+    $('barFill').style.width = frac == null ? '0' : Math.round(frac * 100) + '%';
+  }
+  function barUpdate(frac) {
+    const entries=refreshCounts(), docs=queue.filter(isPart).length;
+    if (storageError) return;
+    if (!queue.length) {
+      if (!rec && finalPending && !pendingWrites) {
+        finalPending=false;
+        const stop=entries.find(it=>it.wire?.kind==='stop');
+        const numbers=entries.filter(isPart).map(it=>it.part).sort((a,b)=>a-b);
+        const complete=stop?.state==='confirmed' && entries.some(it=>it.text===SEP && it.state==='confirmed')
+          && numbers.length===stop.wire.meta.total && numbers.every((number,index)=>number===index+1)
+          && entries.every(it=>effective(it)==='confirmed');
+        if (!complete) bar('У встречи есть пропуски или неподтверждённые сообщения. Проверь локальное аудио','err');
+        else { bar('Части и сообщение о завершении доставлены','done');
+          barTimer=setTimeout(()=>{ $('bar').className=''; },7000); }
+      } else if (rec) $('bar').className='';
+      return;
+    }
+    if (!navigator.onLine) { bar('Без сети. Сохранённые части ждут подключения','err'); return; }
+    if (nextSendAt(queue[0])>Date.now()) {
+      bar(queue[0].server_code===429
+        ? 'Telegram ограничил частоту. Отправка продолжится автоматически'
+        : 'Часть не подтверждена. MeetRec повторит отправку','err');
+      return;
+    }
+    if (!rec) bar(`Отправляю ${docs ? 'куски: '+docs : 'сообщения'}${frac!=null?' — '+Math.round(frac*100)+' %':''}`,'',frac);
+    else if (docs>1) bar(`Ждут отправки части: ${docs}`,'');
+  }
+
+  function enqueue(item) {
+    const stored={...item,chat:item.chat || cfg().chat,state:item.blob && !item.blob.size ? 'empty' : 'queued'};
+    pendingWrites++;
+    persistTail=persistTail.then(async ()=>{
+      try {
+        const encoded=await toDisk(stored);
+        stored.id=await dbRequest('readwrite',s=>s.add(encoded));
+        const entry=metadata(stored);
+        storedEntries.push(entry);
+        if(stored.state==='queued') queue.push(entry);
+        else { retainedErrors++; log(`Часть ${item.part} пуста. Сведения о пропуске сохранены`); }
+      } catch (error) {
+        storageError=true; localOnly.push(stored);
+        log(`Хранилище отклонило часть · ${error.name || 'Error'}`);
+        bar('Устройство не сохранило часть на диск. Скачай локальную копию до закрытия страницы', 'err');
+      }
+      pendingWrites--;
+      $('sQueue').textContent = queue.length;
+      barUpdate(); void pump();
+    });
+  }
+  // Keep the independent, pre-existing text journal for queued notes.
+  function readNotes() {
+    const notes = JSON.parse(localStorage.getItem('meetrec.staging.notes.v1') || '[]');
+    if (!Array.isArray(notes)) throw new Error('журнал сообщений повреждён');
+    return notes;
+  }
+  function writeNotes(notes) {
+    const raw = JSON.stringify(notes);
+    localStorage.setItem('meetrec.staging.notes.v1', raw);
+    if (localStorage.getItem('meetrec.staging.notes.v1') !== raw) throw new Error('не удалось проверить сохранение');
+  }
+  const uid = () => crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
+  function noteMessage(n) {
+    const s = n.offset_ms == null ? null : Math.floor(n.offset_ms / 1000);
+    const at = s == null ? 'вне записи' : `+${pad(Math.floor(s/3600))}:${pad(Math.floor(s/60)%60)}:${pad(s%60)}`;
+    const {text, delivery, delivered_at, telegram_message_id, ...meta} = n;
+    const head = `✍ ${n.meeting_id || 'вне записи'} · ${at}`;
+    const readable = `✍ Сообщение агенту · ${at}`;
+    return {text: `${head}\n${text}\n\nMEETREC_META_V1 ${JSON.stringify(meta)}`,
+      wire: n.meeting_id ? { visible: `${readable}\n${text}`, kind:'note', head, meta } : null};
+  }
+  function enqueueNote(n) {
+    const {text,wire} = noteMessage(n);
+    if (text.length <= 4096) enqueue({ text, wire, note_id: n.note_id, chat: n.chat_id });
+    else enqueue({ blob: new Blob([JSON.stringify(n)], {type:'application/json'}),
+      name:`meetnote_${n.note_id}.json`, caption:text.split('\n')[0]+'\nДлинное сообщение агенту',
+      kind:'note-document', meeting_id:n.meeting_id, note_id:n.note_id, chat:n.chat_id });
+  }
+  const sha256 = async data => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),
+    byte => byte.toString(16).padStart(2,'0')).join('');
+
+  async function transportText(item, fallback) {
+    if (!item.wire || !globalThis.crypto?.subtle) return {text:fallback};
+    const {visible,kind,head,meta} = item.wire;
+    const encoder = new TextEncoder(), text = visible.trimEnd();
+    const suffix = visible.slice(text.length);
+    const digest = await sha256(encoder.encode(text));
+    const data = encoder.encode(JSON.stringify({v:2,kind,head,meta,visible_sha256:digest,trailing_suffix:suffix}));
+    if (data.length > 1500) return {text:fallback};
+    const encoded = btoa(String.fromCharCode(...data)).replace(/=+$/,'').replace(/\+/g,'-').replace(/\//g,'_');
+    return {text, entities:[{type:'text_link',offset:0,length:text.split('\n')[0].length,
+      url:`https://t.me/cld_meet_bot#meetrec=${encoded}`}]};
+  }
+  function deliveredNote(id, messageId) {
+    const notes = readNotes(), n = notes.find(n => n.note_id === id);
+    if (!n) throw new Error('не найдено сохранённое сообщение');
+    n.delivery = 'telegram'; n.delivered_at = new Date().toISOString(); n.telegram_message_id = messageId;
+    writeNotes(notes);
+    $('noteStatus').textContent = 'Сохранено на устройстве и доставлено в «cld: meet» · разбор агентом — отдельно';
+  }
+  function restorePendingNotes() {
+    const known=new Set(storedEntries.map(it=>it.note_id).filter(Boolean));
+    try { readNotes().filter(n=>n.delivery!=='telegram' && !known.has(n.note_id)).forEach(enqueueNote); }
+    catch { $('noteStatus').textContent='Локальный журнал сообщений повреждён'; }
+  }
+  const nextSendAt = item => item.state==='sending' ? item.recoverAfter : item.retryAt;
+  async function reconcileOutbox() {
+    const persisted=await readMetadata(true);
+    const entries=new Map(storedEntries.map(item=>[item.id,item]));
+    for (const item of persisted) entries.set(item.id,item);
+    storedEntries=[...entries.values()].sort((a,b)=>a.id-b.id);
+    const pending=storedEntries.filter(item=>item.state==='sending' && recoverablePart(item));
+    reconcileOnPump=pending.length>0;
+    queue.splice(0,queue.length,...storedEntries.filter(item=>
+      item.state==='queued' || (item.state==='sending' && recoverablePart(item))));
+    restorePendingNotes();
+    await persistTail;
+  }
+  async function pump() {
+    if (!storageReady || storageError || !cfg().token || !navigator.onLine) return;
+    if (sending) { pumpRequested=true; return; }
+    sending=true;
+    try {
+      if (navigator.locks) {
+        await navigator.locks.request(senderLock,async ()=>{
+          if (reconcileOnPump) await reconcileOutbox();
+          await drainOutbox(true);
+        });
+      } else {
+        await drainOutbox(false);
+      }
+    } catch {
+      storageError=true;
+      bar('Не удалось восстановить очередь отправки. Локальные копии доступны для скачивания','err');
+    } finally {
+      sending=false;
+      barUpdate();
+      void publishCompletedRecordings();
+      if (pumpRequested) { pumpRequested=false; void pump(); }
+    }
+  }
+  async function drainOutbox(locked) {
+    while (queue.length) {
+      if (!navigator.onLine) break;
+      const entry=queue[0], f=new FormData();
+      const wait=nextSendAt(entry)-Date.now();
+      if (wait>0) {
+        clearTimeout(retryTimer);
+        retryTimer=setTimeout(()=>void pump(),Math.min(wait,2147483000));
+        break;
+      }
+      if (locked && entry.state==='sending') {
+        reconcileOnPump=true; pumpRequested=true; break;
+      }
+      if (entry.chat!==cfg().chat) {
+        retainedErrors++;queue.shift();continue;
+      }
+      let result, stored, verifiedPart=false, partHash;
+      try {
+        const {granted,current}=await claim(entry,locked);
+        if (!granted) {
+          if (current) {
+            Object.assign(entry,metadata(current));
+            if (entry.state==='queued' && entry.retryAt>Date.now()) continue;
+            if (locked && entry.state==='sending' && recoverablePart(entry)) {
+              reconcileOnPump=true; pumpRequested=true; break;
+            }
+          }
+          queue.shift();
+          continue;
+        }
+        stored=current;
+      } catch {
+        storageError=true;
+        bar('Не удалось подтвердить сохранение очереди. Копии доступны в разделе локального аудио','err');
+        break;
+      }
+      const it=fromDisk(stored);
+      f.append('chat_id', it.chat); f.append('disable_notification', 'true');
+      try {
+        if (it.blob) {
+          const bytes=await it.blob.arrayBuffer();
+          if (!bytes.byteLength || bytes.byteLength!==it.blob.size) {
+            throw Object.assign(new Error('Не удалось прочитать полные локальные байты'),{code:400});
+          }
+          let message;
+          if (isPart(it) && it.wire?.kind==='chunk' && globalThis.crypto?.subtle) {
+            partHash=await sha256(bytes);
+            const meta={...it.wire.meta,chunk_id:`${meetingOf(it)}:${it.part}`,sha256:partHash};
+            const wire={...it.wire,meta};
+            message=await transportText({...it,wire},`${wire.head}
+MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
+            verifiedPart=true;
+          } else {
+            message=await transportText(it,it.caption);
+          }
+          f.append('caption', message.text);
+          if (message.entities) f.append('caption_entities', JSON.stringify(message.entities));
+          f.append('document', new Blob([bytes],{type:it.blob.type}), it.name);
+          result = await api('sendDocument', f, barUpdate);
+          if (result?.document?.file_size!==it.blob.size) {
+            throw Object.assign(new Error('Размер Telegram не подтверждён'),{noRetry:true});
+          }
+        }
+        else {
+          const message = await transportText(it,it.text);
+          const payload = new URLSearchParams({chat_id:it.chat || cfg().chat,disable_notification:'true',text:message.text});
+          if (message.entities) {
+            payload.set('entities',JSON.stringify(message.entities));
+            payload.set('link_preview_options',JSON.stringify({is_disabled:true}));
+          }
+          result = await api('sendMessage', payload);
+        }
+        if (!Number.isInteger(result?.message_id) || String(result?.chat?.id)!==it.chat) throw new Error('Квитанция Telegram не подтверждена');
+        const receipt={telegram_message_id:result.message_id};
+        if (verifiedPart && result.document?.file_id) {
+          Object.assign(receipt,{telegram_file_id:result.document.file_id,telegram_sha256:partHash,telegram_type:it.blob.type});
+        }
+        await saveState(stored,'confirmed',receipt);
+        queue.shift();
+        if (it.note_id) { try { deliveredNote(it.note_id, result.message_id); } catch { log('Квитанция сохранена отдельно от текстового журнала'); } }
+        refreshCounts();
+        setDot('dNet', 'tNet', 'ok', `связь с Telegram: ок, последнее — ${hms(new Date())}`);
+        if (it.blob && it.kind !== 'note-document') log(`кусок ${it.part} отправлен (${Math.round(it.blob.size / 1024)} КБ)`);
+        barUpdate();
+      } catch (e) {
+        try {
+          if (e.code===429) {
+            const seconds=Number.isFinite(e.retryAfter) && e.retryAfter>0 ? e.retryAfter : 30;
+            await saveState(stored,'queued',{retryAt:Date.now()+Math.ceil(seconds*1000),server_code:429});
+            setDot('dNet','tNet','warn','Telegram ограничил частоту отправки');
+            barUpdate();
+            continue;
+          }
+          const attempts=stored.retryAttempts || 0;
+          // Stable chunk IDs and digests allow both receivers to accept an exact duplicate.
+          if (verifiedPart && !e.noRetry && attempts<maxPartRetries && (!e.code || e.code===400 || e.code>=500)) {
+            await saveState(stored,'queued',{retryAttempts:attempts+1,retryAt:Date.now()+1000*(attempts+1),
+              server_code:e.code || null,reason:String(e.message)});
+            log(`Часть ${entry.part} ждёт повторной отправки (${attempts+1}/${maxPartRetries})`);
+            barUpdate();
+            continue;
+          }
+          const state=e.code>=400 && e.code<500 ? 'rejected' : 'unknown';
+          await saveState(stored,state,{reason:String(e.message),server_code:e.code});
+          retainedErrors++; queue.shift();
+          setDot('dNet','tNet','bad',state==='rejected'?'Telegram отклонил часть. Локальная копия сохранена':'Доставка части неизвестна. Локальная копия сохранена');
+          $('sQueue').textContent=queue.length;
+          barUpdate();
+        } catch {
+          storageError=true; bar('Не удалось сверить локальную квитанцию. Не закрывай страницу','err'); break;
+        }
+      }
+    }
+  }
+  window.addEventListener('online',()=>{ barUpdate(); void pump(); });
+  window.addEventListener('offline',()=>barUpdate());
+
+  async function checkBot() {
+    if (!cfg().token || !cfg().chat) {
+      setDot('dNet', 'tNet', 'warn', 'нет токена или чата — открой ссылку настройки из «cld: meet»');
+      $('btn').textContent = 'Нужна настройка'; $('btn').classList.add('setup');
+      bar('Это устройство не настроено: в «cld: meet» открой «ссылку настройки» на нём — долгое нажатие → «Открыть в Safari»', 'err');
+      return;
+    }
+    $('btn').textContent = 'Начать'; $('btn').classList.remove('setup');
+    try { const me = await api('getMe'); setDot('dNet', 'tNet', 'ok', `связь с Telegram: ок, бот @${me.username}`); }
+    catch (e) { setDot('dNet', 'tNet', 'bad', `бот не отвечает: ${e.message}`); }
+  }
+
+  // Экран не гаснет, пока идёт запись. Safari даёт Wake Lock только прямо в нажатии (28.10.2026 на iPad — NotAllowedError,
+  // когда просили после запроса микрофона), поэтому просим в первой строке обработчика. Не дали — невидимое беззвучное
+  // видео на повторе: пока видео играет, iOS экран не гасит, а беззвучное видео Safari запускает и без нажатия
+  let wakeLock = null;
+  const vid = $('nosleep');
+  const askWake = () => ('wakeLock' in navigator) ? navigator.wakeLock.request('screen').then(l => l, e => e) : Promise.resolve(new Error('NoWakeLock'));
+  const askVideo = () => vid.play().then(() => true, e => e);
+  async function keepAwake(wlP, vidP) {
+    const wl = await wlP;
+    if (wl && typeof wl.release === 'function') {
+      wakeLock = wl; vid.pause();
+      setDot('dWake', 'tWake', 'ok', 'экран не гаснет, пока идёт запись');
+      wl.addEventListener('release', () => { if (rec) { setDot('dWake', 'tWake', 'warn', 'удержание экрана снято — держу видео-заглушкой'); askVideo(); } });
+      return;
+    }
+    const v = await vidP;
+    if (v === true) { setDot('dWake', 'tWake', 'ok', 'экран не гаснет (видео-заглушка)'); log(`Wake Lock не дали (${(wl && wl.name) || wl}) — держу экран видео`); }
+    else setDot('dWake', 'tWake', 'bad', 'экран может погаснуть — нажми сюда, чтобы удержать, или поставь автоблокировку «Никогда»');
+  }
+  $('wakeRow').onclick = () => { if (rec) keepAwake(askWake(), askVideo()); };
+  document.addEventListener('visibilitychange', () => {
+    if (!rec) return;
+    if (document.visibilityState === 'visible') { log('страница снова на экране'); if (!wakeLock || wakeLock.released) keepAwake(askWake(), askVideo()); }
+    else log('страница ушла с экрана — запись может встать');
+  });
+  window.addEventListener('beforeunload', e => { if (rec || closing || queue.length || pendingWrites || localOnly.length) { e.preventDefault(); e.returnValue = ''; } });
+
+  // Запись: один поток микрофона, куски — новым MediaRecorder на каждый, старый останавливается сразу после старта нового
+  let stream = null, rec = null, meetId = '', meetingTitle = '', part = 0, t0 = 0, mono0 = 0, tick = 0, rot = 0, ac = null;
+  let finishedParts=new Map(), nextPart=1;
+  const SEP = '— — — — — — — — — — — — — —';
+  const mime = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+  const ext = mime.includes('mp4') ? 'm4a' : 'webm';
+
+  function recorder() {
+    const r = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 64000 } : undefined);
+    const n = ++part, started = new Date(), id = meetId, title = meetingTitle, base = mono0, startOffset = Math.max(0, Math.round(performance.now()-base)), bufs = [];
+    r.ondataavailable = e => { if (e.data && e.data.size) bufs.push(e.data); };
+    r.onstop = () => {
+      const blob = new Blob(bufs, { type: r.mimeType || mime });
+      const endOffset = Math.max(startOffset, Math.round(performance.now()-base));
+      const span = `${hms(started)}–${hms(new Date())}`;
+      const head = `${id} · кусок ${n} · ${span}`;
+      const meta = {schema:1,meeting_id:id,source:'phone',start_ms:startOffset,end_ms:endOffset};
+      const item={ blob, part: n, name: `${title.replace(/[\\/:"<>|?*]/g,'-')} — ${pad(n)}.${ext}`,
+        caption: `${head}\nMEETREC_CHUNK_V1 ${JSON.stringify(meta)}`,
+        wire:{kind:'chunk',head,meta,visible:`${title} · часть ${n} · ${span}`} };
+      finishedParts.set(n,{item,final:r.final});
+      while (finishedParts.has(nextPart)) {
+        const {item,final}=finishedParts.get(nextPart);
+        finishedParts.delete(nextPart++);
+        enqueue(item);
+        if (final) completeRecording(id,title,item.part);
+      }
+    };
+    r.start();
+    $('sParts').textContent = n;
+    return r;
+  }
+  function completeRecording(id,title,n) {
+    finalPending=true;
+    const head=`⏹ ${id} — запись закончена, кусков: ${n}`;
+    enqueue({text:head,wire:{kind:'stop',head,meta:{schema:1,meeting_id:id,source:'phone',total:n},
+      visible:`⏹ ${title}\nЗапись завершена · частей: ${n}`}});
+    enqueue({text:SEP,meeting_id:id});
+    closing=false;
+    $('btn').disabled=false;
+  }
+  function rotate() { const old = rec; rec = recorder(); old.stop(); }
+
+  async function start() {
+    if (!storageReady || storageError) { bar('Локальное хранилище недоступно. Запись не началась','err'); return; }
+    if (!cfg().token || !cfg().chat) { checkBot(); $('cfg').open = true; $('cfg').scrollIntoView({ behavior: 'smooth' }); return; }
+    const wlP = askWake(), vidP = askVideo();  // в самом нажатии — до любого await
+    $('btn').disabled = true; $('btn').textContent = 'Жду микрофон…';
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
+    } catch (e) {
+      log(`нет доступа к микрофону: ${e.name}`); $('btn').disabled = false; $('btn').textContent = 'Начать';
+      bar(`Нет доступа к микрофону (${e.name}) — разреши его Safari: «аА» в адресной строке → настройки сайта`, 'err');
+      wlP.then(l => l && typeof l.release === 'function' && l.release()); vid.pause(); return;
+    }
+    const d = new Date(); meetId = `meet_${stamp(d)}${pad(d.getSeconds())}_${uid().replace(/-/g,'').slice(0,8)}`; part = 0; t0 = Date.now(); mono0 = performance.now();
+    displayedMeeting=meetId; nextPart=1; finishedParts.clear();
+    meetingTitle = $('meetingTitle').value.trim() ||
+      `Встреча ${d.toLocaleDateString('ru-RU')} ${hms(d).slice(0,5)}`;
+    $('meetingTitle').disabled = true;
+    const head = `▶ ${meetId} — запись началась, куски по ${cfg().chunk} с`;
+    enqueue({ text: head, wire:{kind:'start',head,meta:{schema:1,meeting_id:meetId,source:'phone',title:meetingTitle,created_at:d.toISOString()},
+      visible:`▶ ${meetingTitle}\nЗапись с телефона`} });
+    rec = recorder();
+    rot = setInterval(rotate, cfg().chunk * 1000);
+    tick = setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000); $('clock').textContent = `${s >= 3600 ? Math.floor(s / 3600) + ':' : ''}${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`; }, 500);
+    const tr = stream.getAudioTracks()[0];
+    tr.onmute = () => log('микрофон приостановлен системой (звонок или другое приложение?)');
+    tr.onunmute = () => log('микрофон снова пишет');
+    tr.onended = () => { log('микрофон отключён — останавливаю'); stop(); };
+    meter();
+    await keepAwake(wlP, vidP);
+    $('btn').textContent = 'Стоп'; $('btn').classList.add('on'); $('btn').disabled = false;
+    log(`запись ${meetId}, формат ${mime || 'по умолчанию'}`);
+  }
+
+  function stop() {
+    if (!rec) return;
+    clearInterval(rot); clearInterval(tick);
+    closing=true; $('btn').disabled=true;
+    const last = rec; rec = null; last.final = true; last.stop();
+    stream.getTracks().forEach(t => t.stop());
+    if (ac) { ac.close(); ac = null; }
+    if (wakeLock) { wakeLock.release(); wakeLock = null; }
+    vid.pause();
+    setDot('dWake', 'tWake', '', 'экран: удержание снято');
+    bar('Завершаю запись — не закрывай страницу', '');
+    $('btn').textContent = 'Начать'; $('btn').classList.remove('on'); $('lvl').style.width = '0';
+    $('meetingTitle').disabled = false;
+    log('стоп — последний кусок уходит в очередь');
+  }
+
+  function meter() {
+    try {
+      ac = new (window.AudioContext || window.webkitAudioContext)();
+      const an = ac.createAnalyser(); an.fftSize = 1024;
+      ac.createMediaStreamSource(stream).connect(an);
+      const buf = new Float32Array(an.fftSize);
+      const loop = () => { if (!ac) return; an.getFloatTimeDomainData(buf); let m = 0; for (const v of buf) m = Math.max(m, Math.abs(v));
+        $('lvl').style.width = Math.min(100, Math.round(Math.sqrt(m) * 100)) + '%'; requestAnimationFrame(loop); };
+      loop();
+    } catch (e) { log('индикатор уровня недоступен'); }
+  }
+
+  $('btn').onclick = () => (rec ? stop() : start());
+  const sendNote = () => {
+    const text = $('noteText').value; if (!text.trim()) return;
+    const note = { schema: 1, meeting_id: rec ? meetId : null, note_id: uid(), created_at: new Date().toISOString(),
+      offset_ms: rec ? Math.max(0, Math.round(performance.now()-mono0)) : null, text, source: 'phone',
+      status: 'saved', delivery: 'pending', chat_id: cfg().chat };
+    try {
+      const notes = readNotes(); notes.push(note); writeNotes(notes);
+      $('noteText').value = '';
+      $('noteStatus').textContent = rec ? 'Сохранено на устройстве с таймкодом · ожидает доставки' : 'Сохранено вне записи · ожидает доставки';
+      enqueueNote(note); log('сообщение сохранено; подключение агента не требуется');
+    } catch (e) { $('noteStatus').textContent = `Не сохранено: ${e.message}. Текст оставлен в поле`; }
+  };
+  $('noteBtn').onclick = sendNote;
+  $('noteText').addEventListener('keydown', e => { if (e.key === 'Enter') sendNote(); });
+
+  if (!window.MediaRecorder) log('этот браузер не умеет MediaRecorder — открой в Safari');
+  (async ()=>{
+    try {
+      db=await openAudioStore();
+      const stored=await readMetadata();
+      storedEntries=stored;
+      queue.push(...stored.filter(it=>it.state==='queued'));
+      displayedMeeting=stored.findLast(it=>it.wire?.kind==='start')?.wire.meta.meeting_id ?? null;
+      finalPending=stored.some(it=>meetingOf(it)===displayedMeeting && it.wire?.kind==='stop');
+      retainedErrors=stored.filter(it=>['sending','unknown','rejected','empty'].includes(it.state)).length;
+      storageReady=true;
+      $('sQueue').textContent=queue.length;
+      if (!reconcileOnPump) restorePendingNotes();
+      if (displayedMeeting && !finalPending) {
+        bar('Запись была прервана до сохранения сообщения о завершении. Проверь локальные части','err');
+      } else if (retainedErrors) {
+        bar('Есть локальные части с пропуском или неизвестной доставкой. Проверь локальное аудио','err');
+      }
+      refreshCounts();
+      if (!reconcileOnPump || !stored.some(item=>item.state==='sending' && recoverablePart(item))) barUpdate();
+      void checkBot(); void pump();
+      void navigator.storage?.persist?.().catch(()=>false);
+    } catch {
+      storageError=true;
+      bar('Локальное хранилище недоступно. Запись не началась','err');
+    }
+  })();
+})();
+</script>
+<script type="module" src="model-setup.mjs"></script>
+</body>
+</html>
