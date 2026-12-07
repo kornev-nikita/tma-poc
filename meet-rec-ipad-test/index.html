@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self' https://cdn.jsdelivr.net https://huggingface.co https://*.huggingface.co https://*.hf.co https://api.telegram.org; media-src 'self' blob:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'">
+  <title>MeetRec · тест на iPad</title>
+  <style>
+    :root { color-scheme: light dark; font: 17px/1.55 system-ui; }
+    body { max-width: 38rem; margin: min(13vh, 7rem) auto 3rem; padding: 0 1.25rem; }
+    h1 { font-size: clamp(1.7rem, 5vw, 2.4rem); line-height: 1.15; }
+    button { font: inherit; margin: 0 .45rem .45rem 0; min-height: 44px; padding: .5rem .85rem; }
+    :focus-visible { outline: none; text-decoration: underline; background: color-mix(in srgb, CanvasText 14%, Canvas); }
+    #pilot-output { white-space: pre-wrap; overflow-wrap: anywhere; }
+    footer { margin-top: 2rem; font-size: .82rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>MeetRec · тест на iPad</h1>
+    <p>Нажми «Записать пример» и скажи «Проверка записи встречи». Safari сохранит запись и расшифрует её на iPad. При первом запуске загрузится около 420 МБ.</p>
+    <p>Когда MeetRec уже настроен в Safari, тест отправит аудио и расшифровку в <code>cld: meet</code>.</p>
+    <button type="button" id="pilot-sample" disabled>Записать пример</button>
+    <button type="button" id="pilot-stop" hidden>Остановить и расшифровать</button>
+    <button type="button" id="pilot-retry" hidden>Продолжить</button>
+    <button type="button" id="pilot-save" hidden>Скачать текст</button>
+    <p id="pilot-status" role="status">Загружаю страницу</p>
+    <p id="pilot-output" hidden></p>
+  </main>
+  <footer>
+    <a href="https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3">NVIDIA Parakeet v3</a> ·
+    <a href="https://huggingface.co/efederici/parakeet-tdt-0.6b-v3-onnx-int4/tree/9828da0021d81df726b3d5ddb2d6d04354942749">Сборка ONNX INT4</a> ·
+    <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>
+  </footer>
+  <script type="module" src="pilot.mjs"></script>
+</body>
+</html>
