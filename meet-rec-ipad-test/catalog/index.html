@@ -7,6 +7,7 @@
 <meta name="apple-mobile-web-app-title" content="MeetRec тест">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-64.png">
+<link rel="stylesheet" href="ipad-progress.css">
 <title>MeetRec — тест каталога</title>
 <style>
   :root {
@@ -89,7 +90,32 @@
     <div id="clock">00:00</div>
     <button id="btn">Начать</button>
     <div class="meter"><i id="lvl"></i></div>
+    <button id="captureTranscribe" class="capture-command" type="button" aria-controls="processingPanel" hidden>Транскрибировать локально</button>
   </div>
+
+  <section id="processingPanel" class="processing" aria-label="Обработка записи" hidden>
+    <div class="processing-heading">
+      <div>
+        <p id="processingTitle" class="processing-title"></p>
+        <h2 id="processingPhase"></h2>
+      </div>
+      <span id="processingTime" class="processing-time" aria-label="Время обработки">0:00</span>
+    </div>
+    <ol class="processing-steps" aria-label="Этапы обработки">
+      <li><span>Аудио</span></li>
+      <li><span>Подготовка</span></li>
+      <li><span>Распознавание</span></li>
+      <li><span>Доставка</span></li>
+    </ol>
+    <div class="processing-foot">
+      <p id="processingDetail"></p>
+      <span id="processingFragments" hidden></span>
+    </div>
+    <div class="processing-actions">
+      <button class="small" type="button" id="localAudioResume" hidden>Продолжить обработку</button>
+      <a id="localAudioLink" hidden></a>
+    </div>
+  </section>
 
   <div class="stats">
     <div class="stat"><b id="sParts">0</b><span>кусков</span></div>
@@ -113,12 +139,10 @@
     <div class="import-actions" id="localImportActions" hidden>
       <button class="small" type="button" id="catalogPick">Подгрузить</button>
       <button class="small" type="button" id="localAudioPick">Подгрузить файл</button>
-      <button class="small" type="button" id="localAudioResume" hidden>Продолжить обработку</button>
     </div>
     <ul id="catalogRecordings" aria-label="Записи MeetRec" hidden></ul>
     <input id="localAudioFile" type="file" accept="audio/*,.m4a,.mp4,.mp3,.wav,.ogg,.opus,.webm,.flac" aria-label="Аудиофайл" hidden>
     <p id="localAudioStatus" role="status"></p>
-    <a id="localAudioLink" hidden></a>
   </section>
 
   <details>
@@ -208,6 +232,9 @@
             };
             return request;
           });
+          const entry = storedEntries.find(item => item.id === stop.id);
+          if (entry) entry.catalogPublished = true;
+          captureChanged();
         }
       }
     } catch {
@@ -326,6 +353,7 @@
     await dbRequest('readwrite',outbox=>outbox.put({...item,state,...extra}));
     const entry=storedEntries.find(row=>row.id===item.id);
     Object.assign(entry,{state,...extra});
+    if (isPart(item) && state === 'confirmed') captureChanged();
   }
   $('listSavedAudio').onclick=async ()=>{
     let items;
@@ -415,6 +443,7 @@
         bar('Устройство не сохранило часть на диск. Скачай локальную копию до закрытия страницы', 'err');
       }
       pendingWrites--;
+      if (isPart(stored) || stored.wire?.kind === 'stop') captureChanged();
       $('sQueue').textContent = queue.length;
       barUpdate(); void pump();
     });
@@ -673,6 +702,35 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
   const mime = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
   const ext = mime.includes('mp4') ? 'm4a' : 'webm';
 
+  function captureChanged() {
+    window.dispatchEvent(new Event('meetrec:capture-changed'));
+  }
+  function captureSnapshot(id = displayedMeeting) {
+    if (!id) return null;
+    const entries = storedEntries.filter(item => meetingOf(item) === id);
+    const start = entries.find(item => item.wire?.kind === 'start');
+    const current = id === meetId;
+    const active = current && Boolean(rec || closing);
+    const stop = entries.find(item => item.wire?.kind === 'stop');
+    if (!start && !active) return null;
+    return {
+      id, title: start?.wire.meta.title ?? meetingTitle,
+      chat: start?.chat ?? cfg().chat,
+      recording: current && Boolean(rec),
+      pending: active || (current && !stop && pendingWrites > 0),
+      total: stop?.wire.meta.total,
+      catalogPublished: Boolean(stop?.catalogPublished),
+      parts: entries.filter(isPart)
+    };
+  }
+  window.meetrecRecording = Object.freeze({
+    snapshot: captureSnapshot,
+    async readPart(id) {
+      const item = await dbRequest('readonly', outbox => outbox.get(id));
+      return item && fromDisk(item).blob;
+    }
+  });
+
   function recorder() {
     const r = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 64000 } : undefined);
     const n = ++part, started = new Date(), id = meetId, title = meetingTitle, base = mono0, startOffset = Math.max(0, Math.round(performance.now()-base)), bufs = [];
@@ -730,6 +788,7 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
     enqueue({ text: head, wire:{kind:'start',head,meta:{schema:1,meeting_id:meetId,source:'phone',title:meetingTitle,created_at:d.toISOString()},
       visible:`▶ ${meetingTitle}\nЗапись с телефона`} });
     rec = recorder();
+    captureChanged();
     rot = setInterval(rotate, cfg().chunk * 1000);
     tick = setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000); $('clock').textContent = `${s >= 3600 ? Math.floor(s / 3600) + ':' : ''}${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`; }, 500);
     const tr = stream.getAudioTracks()[0];
@@ -747,6 +806,7 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
     clearInterval(rot); clearInterval(tick);
     closing=true; $('btn').disabled=true;
     const last = rec; rec = null; last.final = true; last.stop();
+    captureChanged();
     stream.getTracks().forEach(t => t.stop());
     if (ac) { ac.close(); ac = null; }
     if (wakeLock) { wakeLock.release(); wakeLock = null; }
@@ -805,6 +865,7 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
         bar('Есть локальные части с пропуском или неизвестной доставкой. Проверь локальное аудио','err');
       }
       refreshCounts();
+      captureChanged();
       if (!reconcileOnPump || !stored.some(item=>item.state==='sending' && recoverablePart(item))) barUpdate();
       void checkBot(); void pump();
       void navigator.storage?.persist?.().catch(()=>false);
@@ -815,6 +876,6 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
   })();
 })();
 </script>
-<script type="module" src="model-setup.mjs?asr=20261208-1"></script>
+<script type="module" src="model-setup.mjs?v=20261208-live"></script>
 </body>
 </html>

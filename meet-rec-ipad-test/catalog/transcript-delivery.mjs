@@ -1,8 +1,8 @@
 export const MAX_AUDIO_BYTES = 50_000_000;
 
 export function telegramConnection() {
-  const token = localStorage.getItem('meetrec.token')?.trim() ?? '';
-  const chat = localStorage.getItem('meetrec.chat')?.trim() ?? '';
+  const token = (localStorage.getItem('meetrec.staging.token') ?? localStorage.getItem('meetrec.token'))?.trim() ?? '';
+  const chat = (localStorage.getItem('meetrec.staging.chat') ?? localStorage.getItem('meetrec.chat'))?.trim() ?? '';
   if (!/^\d+:[A-Za-z0-9_-]+$/.test(token) || !/^-100\d+$/.test(chat)) {
     throw new Error('Для отправки настрой Telegram в MeetRec');
   }
