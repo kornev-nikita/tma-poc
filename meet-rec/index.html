@@ -7,6 +7,7 @@
 <meta name="apple-mobile-web-app-title" content="Встреча">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-64.png">
+<link rel="stylesheet" href="ipad-progress.css">
 <title>Запись встречи</title>
 <style>
   :root {
@@ -55,6 +56,19 @@
   label { display: block; font-size: 13px; color: var(--dim); margin: 12px 0 4px; }
   label input { width: 100%; }
   .hint { color: var(--dim); font-size: 13px; margin-top: 10px; }
+  .local-model { border-top: 1px solid var(--line); margin-top: 22px; padding-top: 14px; }
+  .local-model h2 { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+  .local-model p { color: var(--dim); font-size: 14px; margin: 0; }
+  .local-model .small { min-height: 44px; margin-top: 10px; }
+  .local-model .small:focus-visible { outline: none; text-decoration: underline; background: var(--card); }
+  .local-model .small:disabled { opacity: .65; }
+  .local-model .import-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0 8px; }
+  .local-model .import-actions[hidden] { display: none; }
+  .local-model .import-actions .small { margin: 0; }
+  #catalogRecordings { list-style: none; padding: 0; margin: 0 0 8px; }
+  #catalogRecordings .small { width: 100%; text-align: left; }
+  .local-model a { color: var(--text); text-underline-offset: .2em; }
+  .local-model a:focus-visible { outline: none; text-decoration-thickness: .14em; }
   #wakeRow { cursor: pointer; }
   #bar { position: fixed; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom) + 12px); max-width: 456px; margin: 0 auto;
     border-radius: 14px; overflow: hidden; background: #2a2a2d; color: #fff; font-size: 15px; font-weight: 500;
@@ -76,7 +90,32 @@
     <div id="clock">00:00</div>
     <button id="btn">Начать</button>
     <div class="meter"><i id="lvl"></i></div>
+    <button id="captureTranscribe" class="capture-command" type="button" aria-controls="processingPanel" hidden>Транскрибировать локально</button>
   </div>
+
+  <section id="processingPanel" class="processing" aria-label="Обработка записи" hidden>
+    <div class="processing-heading">
+      <div>
+        <p id="processingTitle" class="processing-title"></p>
+        <h2 id="processingPhase"></h2>
+      </div>
+      <span id="processingTime" class="processing-time" aria-label="Время обработки">0:00</span>
+    </div>
+    <ol class="processing-steps" aria-label="Этапы обработки">
+      <li><span>Аудио</span></li>
+      <li><span>Подготовка</span></li>
+      <li><span>Распознавание</span></li>
+      <li><span>Доставка</span></li>
+    </ol>
+    <div class="processing-foot">
+      <p id="processingDetail"></p>
+      <span id="processingFragments" hidden></span>
+    </div>
+    <div class="processing-actions">
+      <button class="small" type="button" id="localAudioResume" hidden>Продолжить обработку</button>
+      <a id="localAudioLink" hidden></a>
+    </div>
+  </section>
 
   <div class="stats">
     <div class="stat"><b id="sParts">0</b><span>кусков</span></div>
@@ -92,6 +131,19 @@
     <button class="small" id="noteBtn">Сохранить</button>
   </div>
   <p class="hint" id="noteStatus">Сообщение сохранится с таймкодом, даже если агент не подключён</p>
+
+  <section class="local-model" id="localModel" aria-labelledby="localModelTitle" hidden>
+    <h2 id="localModelTitle">Локальная расшифровка</h2>
+    <p id="localModelStatus" role="status"></p>
+    <button class="small" type="button" id="localModelLoad" aria-describedby="localModelStatus" hidden>Загрузить модель для расшифровки</button>
+    <div class="import-actions" id="localImportActions" hidden>
+      <button class="small" type="button" id="catalogPick">Подгрузить</button>
+      <button class="small" type="button" id="localAudioPick">Подгрузить файл</button>
+    </div>
+    <ul id="catalogRecordings" aria-label="Записи MeetRec" hidden></ul>
+    <input id="localAudioFile" type="file" accept="audio/*,.m4a,.mp4,.mp3,.wav,.ogg,.opus,.webm,.flac" aria-label="Аудиофайл" hidden>
+    <p id="localAudioStatus" role="status"></p>
+  </section>
 
   <details>
     <summary>Журнал записи</summary>
@@ -118,8 +170,8 @@
 (() => {
   const $ = id => document.getElementById(id);
   const store = {
-    get(k, d) { try { return localStorage.getItem('meetrec.' + k) ?? d; } catch (e) { return d; } },
-    set(k, v) { try { localStorage.setItem('meetrec.' + k, v); } catch (e) {} },
+    get(k, d) { try { return localStorage.getItem((k.startsWith('catalog.') ? 'meetrec.staging.' : 'meetrec.') + k) ?? d; } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem((k.startsWith('catalog.') ? 'meetrec.staging.' : 'meetrec.') + k, v); } catch (e) {} },
   };
 
   // Ссылка настройки: …#t=ТОКЕН&c=ЧАТ — сохранить и убрать из адресной строки
@@ -127,6 +179,9 @@
     const p = new URLSearchParams(location.hash.slice(1));
     if (p.get('t')) store.set('token', p.get('t'));
     if (p.get('c')) store.set('chat', p.get('c'));
+    for (const [param, role] of [['mrread', 'read'], ['mrpublish', 'publish']]) {
+      if (/^[A-Za-z0-9_-]{32,128}$/.test(p.get(param) ?? '')) store.set('catalog.' + role, p.get(param));
+    }
     history.replaceState(null, '', location.pathname);
   }
   // куски по 60 с с 28.10.2026 (было 150; Никита: «увеличим частоту до минуты»): сохранённое 150 — прежнее умолчание, переводится один раз
@@ -155,6 +210,37 @@
   const exportedUrls=[];
   const storeName='outbox';
   let storedEntries=[], displayedMeeting=null;
+  let catalogBusy=false, catalogTimer;
+  async function publishCompletedRecordings() {
+    if (catalogBusy || !storageReady || !navigator.onLine || !store.get('catalog.publish', '')) return;
+    catalogBusy=true;
+    clearTimeout(catalogTimer);
+    try {
+      const { catalogAvailable, publishRecording } = await import('./catalog.mjs');
+      if (!catalogAvailable(true)) return;
+      const entries=await readMetadata();
+      const stops=entries.filter(row=>row.wire?.kind==='stop' && row.state==='confirmed' &&
+        row.chat===cfg().chat && row.catalogEligible === true && !row.catalogPublished);
+      for (const stop of stops) {
+        if (await publishRecording(entries,stop,cfg().chat)) {
+          await dbRequest('readwrite',outbox=>{
+            const request=outbox.get(stop.id);
+            request.onsuccess=()=>{
+              if (request.result?.telegram_message_id===stop.telegram_message_id) {
+                outbox.put({...request.result,catalogPublished:true});
+              }
+            };
+            return request;
+          });
+          const entry = storedEntries.find(item => item.id === stop.id);
+          if (entry) entry.catalogPublished = true;
+          captureChanged();
+        }
+      }
+    } catch {
+      catalogTimer=setTimeout(()=>void publishCompletedRecordings(),60_000);
+    } finally { catalogBusy=false; }
+  }
   const meetingOf = item => item.wire?.meta?.meeting_id || item.meeting_id;
   const isPart = item => Number.isInteger(item.part);
   const effective = item => localOnly.includes(item) ? 'volatile' : item.state;
@@ -267,6 +353,7 @@
     await dbRequest('readwrite',outbox=>outbox.put({...item,state,...extra}));
     const entry=storedEntries.find(row=>row.id===item.id);
     Object.assign(entry,{state,...extra});
+    if (isPart(item) && state === 'confirmed') captureChanged();
   }
   $('listSavedAudio').onclick=async ()=>{
     let items;
@@ -356,6 +443,7 @@
         bar('Устройство не сохранило часть на диск. Скачай локальную копию до закрытия страницы', 'err');
       }
       pendingWrites--;
+      if (isPart(stored) || stored.wire?.kind === 'stop') captureChanged();
       $('sQueue').textContent = queue.length;
       barUpdate(); void pump();
     });
@@ -447,6 +535,7 @@
     } finally {
       sending=false;
       barUpdate();
+      void publishCompletedRecordings();
       if (pumpRequested) { pumpRequested=false; void pump(); }
     }
   }
@@ -466,7 +555,7 @@
       if (entry.chat!==cfg().chat) {
         retainedErrors++;queue.shift();continue;
       }
-      let result, stored, verifiedPart=false;
+      let result, stored, verifiedPart=false, partHash;
       try {
         const {granted,current}=await claim(entry,locked);
         if (!granted) {
@@ -496,7 +585,8 @@
           }
           let message;
           if (isPart(it) && it.wire?.kind==='chunk' && globalThis.crypto?.subtle) {
-            const meta={...it.wire.meta,chunk_id:`${meetingOf(it)}:${it.part}`,sha256:await sha256(bytes)};
+            partHash=await sha256(bytes);
+            const meta={...it.wire.meta,chunk_id:`${meetingOf(it)}:${it.part}`,sha256:partHash};
             const wire={...it.wire,meta};
             message=await transportText({...it,wire},`${wire.head}
 MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
@@ -522,7 +612,11 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
           result = await api('sendMessage', payload);
         }
         if (!Number.isInteger(result?.message_id) || String(result?.chat?.id)!==it.chat) throw new Error('Квитанция Telegram не подтверждена');
-        await saveState(stored,'confirmed',{telegram_message_id:result.message_id});
+        const receipt={telegram_message_id:result.message_id};
+        if (verifiedPart && result.document?.file_id) {
+          Object.assign(receipt,{telegram_file_id:result.document.file_id,telegram_sha256:partHash,telegram_type:it.blob.type});
+        }
+        await saveState(stored,'confirmed',receipt);
         queue.shift();
         if (it.note_id) { try { deliveredNote(it.note_id, result.message_id); } catch { log('Квитанция сохранена отдельно от текстового журнала'); } }
         refreshCounts();
@@ -608,6 +702,35 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
   const mime = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
   const ext = mime.includes('mp4') ? 'm4a' : 'webm';
 
+  function captureChanged() {
+    window.dispatchEvent(new Event('meetrec:capture-changed'));
+  }
+  function captureSnapshot(id = displayedMeeting) {
+    if (!id) return null;
+    const entries = storedEntries.filter(item => meetingOf(item) === id);
+    const start = entries.find(item => item.wire?.kind === 'start');
+    const current = id === meetId;
+    const active = current && Boolean(rec || closing);
+    const stop = entries.find(item => item.wire?.kind === 'stop');
+    if (!start && !active) return null;
+    return {
+      id, title: start?.wire.meta.title ?? meetingTitle,
+      chat: start?.chat ?? cfg().chat,
+      recording: current && Boolean(rec),
+      pending: active || (current && !stop && pendingWrites > 0),
+      total: stop?.wire.meta.total,
+      catalogPublished: Boolean(stop?.catalogPublished),
+      parts: entries.filter(isPart)
+    };
+  }
+  window.meetrecRecording = Object.freeze({
+    snapshot: captureSnapshot,
+    async readPart(id) {
+      const item = await dbRequest('readonly', outbox => outbox.get(id));
+      return item && fromDisk(item).blob;
+    }
+  });
+
   function recorder() {
     const r = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 64000 } : undefined);
     const n = ++part, started = new Date(), id = meetId, title = meetingTitle, base = mono0, startOffset = Math.max(0, Math.round(performance.now()-base)), bufs = [];
@@ -636,7 +759,7 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
   function completeRecording(id,title,n) {
     finalPending=true;
     const head=`⏹ ${id} — запись закончена, кусков: ${n}`;
-    enqueue({text:head,wire:{kind:'stop',head,meta:{schema:1,meeting_id:id,source:'phone',total:n},
+    enqueue({text:head,catalogEligible:true,wire:{kind:'stop',head,meta:{schema:1,meeting_id:id,source:'phone',total:n},
       visible:`⏹ ${title}\nЗапись завершена · частей: ${n}`}});
     enqueue({text:SEP,meeting_id:id});
     closing=false;
@@ -662,9 +785,10 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
       `Встреча ${d.toLocaleDateString('ru-RU')} ${hms(d).slice(0,5)}`;
     $('meetingTitle').disabled = true;
     const head = `▶ ${meetId} — запись началась, куски по ${cfg().chunk} с`;
-    enqueue({ text: head, wire:{kind:'start',head,meta:{schema:1,meeting_id:meetId,source:'phone',title:meetingTitle},
+    enqueue({ text: head, wire:{kind:'start',head,meta:{schema:1,meeting_id:meetId,source:'phone',title:meetingTitle,created_at:d.toISOString()},
       visible:`▶ ${meetingTitle}\nЗапись с телефона`} });
     rec = recorder();
+    captureChanged();
     rot = setInterval(rotate, cfg().chunk * 1000);
     tick = setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000); $('clock').textContent = `${s >= 3600 ? Math.floor(s / 3600) + ':' : ''}${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`; }, 500);
     const tr = stream.getAudioTracks()[0];
@@ -682,6 +806,7 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
     clearInterval(rot); clearInterval(tick);
     closing=true; $('btn').disabled=true;
     const last = rec; rec = null; last.final = true; last.stop();
+    captureChanged();
     stream.getTracks().forEach(t => t.stop());
     if (ac) { ac.close(); ac = null; }
     if (wakeLock) { wakeLock.release(); wakeLock = null; }
@@ -740,6 +865,7 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
         bar('Есть локальные части с пропуском или неизвестной доставкой. Проверь локальное аудио','err');
       }
       refreshCounts();
+      captureChanged();
       if (!reconcileOnPump || !stored.some(item=>item.state==='sending' && recoverablePart(item))) barUpdate();
       void checkBot(); void pump();
       void navigator.storage?.persist?.().catch(()=>false);
@@ -750,5 +876,6 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
   })();
 })();
 </script>
+<script type="module" src="model-setup.mjs?v=20261208-live"></script>
 </body>
 </html>
