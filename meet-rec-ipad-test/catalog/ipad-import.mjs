@@ -138,7 +138,7 @@ async function recognize(record, progress) {
       const windowDetail = 'Фрагмент ' + processed + ' · начало ' + timestamp(offset) + ' · ' + duration + ' с';
       if (!worker) {
         progress('Запускаю распознавание', { step: 'model' });
-        worker = new Worker(new URL('./ipad-asr.mjs', import.meta.url), { type: 'module' });
+        worker = new Worker(new URL('./ipad-asr-worker.mjs?asr=20261208-1', import.meta.url), { type: 'module' });
       }
       const text = await transcribeWindow(worker, pcm, phase => {
         if (phase === 'cache') progress('Читаю модель из кэша', { step: 'model' });
@@ -161,10 +161,24 @@ function transcribeWindow(worker, pcm, phase) {
       clearTimeout(timeout);
       reject(new Error('Распознавание прервалось. Аудио сохранено на iPad'));
     };
-    const timeout = setTimeout(() => reject(new Error('Распознавание не ответило за 90 с. Аудио сохранено на iPad')), 90_000);
+    let currentPhase = 'startup';
+    const names = {
+      startup: 'запуск обработчика',
+      ready: 'передача аудио обработчику',
+      cache: 'чтение модели из кэша',
+      initialize: 'инициализация модели',
+      inference: 'распознавание речи'
+    };
+    const timeout = setTimeout(() => {
+      reject(new Error('Распознавание не ответило за 90 с (' + names[currentPhase] + '). Запись доступна для повтора'));
+    }, 90_000);
     worker.onerror = worker.onmessageerror = failed;
     worker.onmessage = ({ data }) => {
-      if (data.phase) { phase(data.phase); return; }
+      if (Object.hasOwn(names, data.phase)) {
+        currentPhase = data.phase;
+        phase(data.phase);
+        return;
+      }
       clearTimeout(timeout);
       if (data.error) reject(new Error(data.error));
       else resolve(data.text);
