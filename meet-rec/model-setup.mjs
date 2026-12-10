@@ -66,7 +66,7 @@ if (supportsLocalModel()) {
     if (document.visibilityState === 'visible') void refresh();
   });
   void refresh();
-  void import('./ipad-import.mjs?v=20261208-live').then(({ mountImport }) => mountImport(section, ensureModel)).catch(() => {
+  void import('./ipad-import.mjs?v=20261210').then(({ mountImport }) => mountImport(section, ensureModel)).catch(() => {
     imports.hidden = true;
     section.querySelector('#localAudioStatus').textContent = 'Не удалось открыть импорт аудио. Обнови страницу';
   });

@@ -78,6 +78,32 @@
   .processing[data-state="working"] [aria-current="step"]::before { animation: none; }
 }
 
+.processing-overall { margin: 14px 0 12px; }
+.processing-overall > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 650;
+}
+#processingPercent { white-space: nowrap; }
+.processing-overall progress:not([hidden]) {
+  display: block;
+  width: 100%;
+  height: 7px;
+  margin-top: 6px;
+  appearance: none;
+  border: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--line);
+  accent-color: var(--ok);
+}
+.processing-overall progress::-webkit-progress-bar { background: var(--line); }
+.processing-overall progress::-webkit-progress-value { background: var(--ok); }
+
 .processing-foot, .processing-actions { flex-wrap: wrap; font-size: 13px; }
 .processing-foot p { flex: 1 1 180px; margin: 0; color: var(--dim); }
 #processingFragments { font-weight: 630; }

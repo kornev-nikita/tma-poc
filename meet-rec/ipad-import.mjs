@@ -2,7 +2,7 @@ import { modelIsReady, supportsLocalModel } from './model-storage.mjs';
 import { MAX_AUDIO_BYTES, messageLink, sendDocument, telegramConnection, TelegramRejection,
   verifyDestination } from './transcript-delivery.mjs?v=20261208-live';
 import { catalogAvailable, CatalogError, deliverTranscript, downloadPart, getRecording, listRecordings } from './catalog.mjs';
-import { attachProcessingPanel } from './ipad-progress.mjs';
+import { attachProcessingPanel } from './ipad-progress.mjs?v=20261210';
 
 const actionLock = 'meetrec-ipad-import';
 let store;
@@ -104,13 +104,20 @@ function timestamp(seconds) {
     .map(value => String(value).padStart(2, '0')).join(':');
 }
 
-async function* captureWindows(record, audioWindows, format, progress) {
+async function* captureWindows(record, audioWindows, format, progress, reportParts) {
   const capture = window.meetrecRecording;
   let next = 1;
   while (true) {
     const snapshot = capture.snapshot(record.captureId);
     const part = snapshot?.parts.find(item => item.part === next);
+    const total = snapshot?.total;
+    const coverage = reportParts(next - 1, total);
+    if (total && next > total) {
+      progress('Фрагменты обработаны', { step: 'speech', coverage });
+      return;
+    }
     if (part) {
+      progress('Читаю аудио с iPad', { step: 'audio', coverage });
       const audio = part.bytes && await capture.readPart(part.id);
       if (!audio?.size) throw new Error('В локальной записи отсутствует часть ' + next);
       for await (const { offset, pcm } of audioWindows(audio, format)) {
@@ -119,49 +126,63 @@ async function* captureWindows(record, audioWindows, format, progress) {
       next++;
       continue;
     }
-    if (snapshot?.total && next > snapshot.total) return;
     if (!snapshot?.pending) throw new Error('В локальной записи отсутствует часть ' + next);
     progress(next === 1 ? 'Жду первый фрагмент' : 'Жду следующий фрагмент', {
       step: next === 1 ? 'audio' : 'speech', state: 'waiting',
-      detail: snapshot.recording ? 'Запись продолжается' : 'Сохраняю последнюю часть записи'
+      detail: snapshot.recording ? '' : 'Сохраняю последнюю часть записи', coverage
     });
     await new Promise(resolve => window.addEventListener('meetrec:capture-changed', resolve, { once: true }));
   }
 }
 
-async function* recordingWindows(record, audioWindows, format, progress) {
+async function* recordingWindows(record, audioWindows, format, progress, reportParts) {
   if (record.captureId) {
-    yield* captureWindows(record, audioWindows, format, progress);
+    yield* captureWindows(record, audioWindows, format, progress, reportParts);
     return;
   }
   if (!record.remote) {
-    yield* audioWindows(await localAudio(record), format);
+    yield* audioWindows(await localAudio(record), format, true);
     return;
   }
   for (const part of record.remote.parts) {
-    progress('Загружаю аудио', { step: 'audio', detail: 'Часть ' + part.number + ' из ' + record.remote.total });
+    const coverage = reportParts(part.number - 1, record.remote.total);
+    progress('Загружаю аудио', { step: 'audio', detail: 'Часть ' + part.number, coverage });
     const audio = await downloadPart(record.remote.id, part);
     for await (const { offset, pcm } of audioWindows(audio)) {
       yield { offset: part.startMs / 1000 + offset, pcm };
     }
   }
+  const coverage = reportParts(record.remote.total, record.remote.total);
+  progress('Фрагменты обработаны', { step: 'speech', coverage });
 }
 
 async function recognize(record, progress) {
   progress('Проверяю готовность распознавания', { step: 'decode' });
   if (!await modelIsReady()) throw new Error('Сначала загрузи модель на iPad');
-  const { audioWindows } = await import('./audio-windows.mjs');
+  const { audioWindows } = await import('./audio-windows.mjs?v=20261210');
   let worker;
   let processed = 0;
+  let coverage;
+  let fileTotal;
+  function reportParts(completed, total) {
+    coverage = { completed, total, unit: 'part' };
+    return coverage;
+  }
   const checkpoint = await transaction('readonly', store => store.get(record.id), 'checkpoints');
   const continuation = checkpoint?.version === 1 ? checkpoint : null;
   const segments = continuation?.segments ?? [];
   progress('Декодирую аудио', { step: 'decode' });
-  const format = ({ rate, channels }) => progress('Декодирую аудио', {
-    step: 'decode', detail: (rate / 1000).toLocaleString('ru-RU') + ' кГц · каналов ' + channels
-  });
+  const format = ({ rate, channels, total }) => {
+    if (!record.captureId && !record.remote && total) {
+      fileTotal = total;
+      coverage = { completed: Math.min(continuation?.processed ?? 0, total - 1), total, unit: 'fragment' };
+    }
+    progress('Декодирую аудио', {
+      step: 'decode', detail: (rate / 1000).toLocaleString('ru-RU') + ' кГц · каналов ' + channels, coverage
+    });
+  };
   try {
-    for await (const { offset, pcm } of recordingWindows(record, audioWindows, format, progress)) {
+    for await (const { offset, pcm } of recordingWindows(record, audioWindows, format, progress, reportParts)) {
       processed++;
       if (processed <= (continuation?.processed ?? 0)) continue;
       if (pcm.some(sample => sample !== 0)) {
@@ -180,13 +201,17 @@ async function recognize(record, progress) {
         if (text) segments.push('[' + timestamp(offset) + '] ' + text);
       }
       await transaction('readwrite', store => store.put({ version: 1, processed, segments }, record.id), 'checkpoints');
-      progress('Фрагмент обработан', { step: 'speech', count: processed });
+      if (fileTotal) {
+        coverage = { completed: Math.min(processed, fileTotal - 1), total: fileTotal, unit: 'fragment' };
+      }
+      progress('Фрагмент обработан', { step: 'speech', count: processed, coverage });
     }
   } finally {
     worker?.terminate();
   }
   if (!segments.length) throw new Error('В записи не удалось распознать речь. Проверь исходный файл');
-  return '# ' + record.name + '\n\n' + segments.join('\n\n') + '\n';
+  if (!record.captureId && !record.remote) coverage = { completed: processed, total: processed, unit: 'fragment' };
+  return { transcript: '# ' + record.name + '\n\n' + segments.join('\n\n') + '\n', coverage };
 }
 
 function transcribeWindow(worker, pcm, phase) {
@@ -344,13 +369,13 @@ async function processRecord(record, progress, onRecord) {
   onRecord(record);
   const reused = Boolean(record.transcript);
   if (!record.transcript) {
-    const transcript = await recognize(record, progress);
-    record = await save({ ...record, transcript });
+    const result = await recognize(record, progress);
+    record = await save({ ...record, ...result });
     await transaction('readwrite', store => store.delete(record.id), 'checkpoints').catch(() => {});
     onRecord(record);
   }
   progress('Расшифровка сохранена на iPad', {
-    step: 'text', reused, detail: record.transcript.length.toLocaleString('ru-RU') + ' знаков'
+    step: 'text', reused, coverage: record.coverage, detail: record.transcript.length.toLocaleString('ru-RU') + ' знаков'
   });
   record = await deliver(record, progress);
   onRecord(record);
@@ -403,7 +428,7 @@ export function mountImport(section, ensureModel) {
       link.removeAttribute('download');
       link.textContent = 'Открыть в Telegram';
       link.hidden = false;
-      progress('Расшифровка доставлена в cld: meet', { step: 'done', detail: 'Markdown №' + record.transcriptId });
+      progress('Расшифровка доставлена в cld: meet', { step: 'done', coverage: record.coverage, detail: 'Markdown №' + record.transcriptId });
     } else {
       if (record.transcript) {
         const document = transcriptFile(record);
@@ -419,7 +444,7 @@ export function mountImport(section, ensureModel) {
         progress('Доставка требует сверки', { step: 'telegram', state: 'error', detail: 'Проверь cld: meet перед повтором' });
       } else if (!busy) {
         progress(record.transcript ? 'Текст сохранён на iPad' : 'Запись готова к обработке', {
-          step: record.transcript ? 'text' : 'audio', state: 'waiting'
+          step: record.transcript ? 'text' : 'audio', state: 'waiting', coverage: record.coverage
         });
       }
     }

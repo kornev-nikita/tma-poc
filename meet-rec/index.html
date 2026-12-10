@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-title" content="Встреча">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-64.png">
-<link rel="stylesheet" href="ipad-progress.css">
+<link rel="stylesheet" href="ipad-progress.css?v=20261210">
 <title>Запись встречи</title>
 <style>
   :root {
@@ -107,6 +107,13 @@
       <li><span>Распознавание</span></li>
       <li><span>Доставка</span></li>
     </ol>
+    <div id="processingOverall" class="processing-overall" hidden>
+      <div>
+        <span id="processingOverallLabel"></span>
+        <span id="processingPercent" aria-hidden="true"></span>
+      </div>
+      <progress id="processingOverallBar" aria-labelledby="processingOverallLabel"></progress>
+    </div>
     <div class="processing-foot">
       <p id="processingDetail"></p>
       <span id="processingFragments" hidden></span>
@@ -876,6 +883,6 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
   })();
 })();
 </script>
-<script type="module" src="model-setup.mjs?v=20261208-live"></script>
+<script type="module" src="model-setup.mjs?v=20261210"></script>
 </body>
 </html>

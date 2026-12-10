@@ -15,11 +15,13 @@ async function resample(mono, frames, rate) {
   return (await output.startRendering()).getChannelData(0).slice();
 }
 
-export async function* audioWindows(file, reportFormat = () => {}) {
+export async function* audioWindows(file, reportFormat = () => {}, includeTotal = false) {
   const input = new Input({ formats: [MP4, MP3, WAVE, OGG, WEBM, FLAC], source: new BlobSource(file) });
   try {
     const track = await input.getPrimaryAudioTrack();
     if (!track || !await track.canDecode()) throw new Error('Safari не смог декодировать аудиодорожку');
+    const duration = includeTotal ? await track.computeDuration().catch(() => 0) : 0;
+    const total = Number.isFinite(duration) && duration > 0 ? Math.ceil(duration / secondsPerWindow) : undefined;
     let framesPerWindow;
     let window;
     let rate;
@@ -28,7 +30,7 @@ export async function* audioWindows(file, reportFormat = () => {}) {
     for await (const { buffer } of new AudioBufferSink(track).buffers()) {
       if (!rate) {
         rate = buffer.sampleRate;
-        reportFormat({ rate, channels: buffer.numberOfChannels });
+        reportFormat({ rate, channels: buffer.numberOfChannels, total });
         framesPerWindow = secondsPerWindow * rate;
         window = new Float32Array(framesPerWindow);
       }
