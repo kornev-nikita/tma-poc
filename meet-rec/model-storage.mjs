@@ -8,6 +8,7 @@ const files = [
   ['wasm', 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.1/dist/ort-wasm-simd-threaded.wasm', 12297086]
 ];
 const databaseName = 'meetrec-ipad-parakeet-9828da0-ort1.24.1';
+export const modelStorageLock = databaseName;
 let database;
 
 export function supportsLocalModel() {

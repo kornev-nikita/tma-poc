@@ -4,10 +4,10 @@ import { MAX_AUDIO_BYTES, messageLink, sendDocument, telegramConnection, Telegra
 import { catalogAvailable, CatalogError, deliverTranscript, downloadPart, getRecording, listRecordings } from './catalog.mjs';
 import { attachProcessingPanel } from './ipad-progress.mjs?v=20261210';
 
-const actionLock = 'meetrec-ipad-import';
+export const actionLock = 'meetrec-ipad-import';
 let store;
 
-function openStore() {
+export function openStore() {
   store ??= new Promise((resolve, reject) => {
     const request = indexedDB.open('meetrec-ipad-import', 3);
     request.onupgradeneeded = event => {
@@ -44,19 +44,41 @@ async function transaction(mode, action, storeName = 'imports') {
 
 const read = id => transaction('readonly', records => records.get(id));
 const save = async record => {
-  await transaction('readwrite', records => records.put(record));
+  const db = await openStore();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(['imports', 'checkpoints'], 'readwrite');
+    tx.objectStore('imports').put(record);
+    const markers = tx.objectStore('checkpoints');
+    const key = ['delivered', record.id];
+    if (record.transcriptId) markers.put(true, key);
+    else markers.delete(key);
+    tx.oncomplete = resolve;
+    tx.onabort = () => reject(tx.error || new Error('Не удалось сохранить состояние в Safari'));
+  });
+  window.dispatchEvent(new CustomEvent('meetrec:import-saved', {detail:record.id}));
   return record;
 };
 
 async function latestPending() {
   const db = await openStore();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction('imports', 'readonly');
-    const request = tx.objectStore('imports').index('byCreated').openCursor(null, 'prev');
+    const tx = db.transaction(['imports','checkpoints'], 'readonly');
+    const imports = tx.objectStore('imports'), markers = tx.objectStore('checkpoints');
+    const request = imports.index('byCreated').openKeyCursor(null, 'prev');
     request.onsuccess = () => {
       const cursor = request.result;
-      if (!cursor || !cursor.value.transcriptId) resolve(cursor?.value);
-      else cursor.continue();
+      if (!cursor) { resolve(); return; }
+      // Completed imports can retain a large audio file until manual cleanup.
+      // Skip their payloads. Older records have no marker and use the original check.
+      const marker = markers.getKey(['delivered', cursor.primaryKey]);
+      marker.onsuccess = () => {
+        if (marker.result) { cursor.continue(); return; }
+        const item = imports.get(cursor.primaryKey);
+        item.onsuccess = () => {
+          if (item.result?.transcriptId) cursor.continue();
+          else resolve(item.result);
+        };
+      };
     };
     tx.onabort = () => reject(new Error('Safari не открыл сохранённые записи'));
   });
@@ -355,12 +377,19 @@ function importRecording(recordingId, progress, onRecord) {
   });
 }
 
-function importCapture(capture, progress, onRecord) {
+function importCapture(capture, progress, onRecord, ensureModel) {
   return withImportLock(async () => {
     const id = 'capture:' + capture.id;
+    if (await window.meetrecRecording.hasClearedPart(capture.id)) {
+      throw new Error('Локальное аудио очищено. Запись можно открыть в Telegram');
+    }
     const record = await read(id) ?? await save({
       id, captureId: capture.id, name: cleanName(capture.title), chat: capture.chat, created: Date.now()
     });
+    progress('Проверяю модель', { step: 'model', detail: 'Распознавание выполняется на iPad' });
+    await ensureModel((index, count) => progress('Загружаю модель', {
+      step: 'model', detail: 'Файл ' + index + ' из ' + count
+    }));
     return processRecord(record, progress, onRecord);
   });
 }
@@ -379,10 +408,6 @@ async function processRecord(record, progress, onRecord) {
   });
   record = await deliver(record, progress);
   onRecord(record);
-  if (record.transcriptId && (record.audioBytes || record.audio)) {
-    const { audio, audioBytes, audioType, ...receipt } = record;
-    await save(receipt);
-  }
   return record;
 }
 
@@ -483,7 +508,7 @@ export function mountImport(section, ensureModel) {
     const sameRecording = current && latestRecord?.captureId === current.id;
     const delivered = sameRecording && latestRecord.transcriptId;
     const uncertain = sameRecording && latestRecord.uncertain;
-    captureButton.hidden = !current || !(current.recording || current.pending || current.total);
+    captureButton.hidden = !current || current.parts.some(row => row.audioCleared) || !(current.recording || current.pending || current.total);
     captureButton.disabled = busy || Boolean(delivered || uncertain);
     captureButton.textContent = delivered ? 'Транскрипция готова' :
       uncertain ? 'Проверь доставку в Telegram' :
@@ -491,7 +516,10 @@ export function mountImport(section, ensureModel) {
     if (!busy && waitingCapture && captureDestination(waitingCapture).ready) {
       const record = waitingCapture;
       waitingCapture = undefined;
-      void run(() => withImportLock(() => processRecord(record, progress, showCapture)), record.name, false);
+      void run(() => withImportLock(async () => {
+        const saved = await read(record.id);
+        if (saved) await processRecord(saved, progress, showCapture);
+      }), record.name, false);
     }
   }
   function showCapture(record) {
@@ -504,11 +532,7 @@ export function mountImport(section, ensureModel) {
     const current = capture.snapshot();
     if (!current) return;
     void run(async () => {
-      progress('Проверяю модель', { step: 'model', detail: 'Распознавание выполняется на iPad' });
-      await ensureModel((index, count) => progress('Загружаю модель', {
-        step: 'model', detail: 'Файл ' + index + ' из ' + count
-      }));
-      await importCapture(current, progress, showCapture);
+      await importCapture(current, progress, showCapture, ensureModel);
     }, current.title);
   };
   window.addEventListener('meetrec:capture-changed', captureChanged);

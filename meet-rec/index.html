@@ -100,6 +100,9 @@
   </details>
   <details id="audioArchive">
     <summary>Сохранённое аудио</summary>
+    <p id="audioUsage" class="hint" role="status">Подсчитываю объём аудио…</p>
+    <button type="button" class="small" id="clearSavedAudio" disabled>Очистить доставленное аудио</button>
+    <p id="audioCleanupStatus" class="hint" role="status"></p>
     <button type="button" class="small" id="listSavedAudio">Показать сохранённые части</button>
     <ul id="savedAudio"></ul>
   </details>
@@ -213,7 +216,7 @@
   let db, storageReady=false, storageError=false, retainedErrors=0, closing=false;
   let persistTail=Promise.resolve(), pendingWrites=0;
   const localOnly=[];
-  const exportedUrls=[];
+  const exportedUrls=new Set();
   const storeName='outbox';
   let storedEntries=[], displayedMeeting=null;
   let catalogBusy=false, catalogTimer;
@@ -360,17 +363,22 @@
     await dbRequest('readwrite',outbox=>outbox.put({...item,state,...extra}));
     const entry=storedEntries.find(row=>row.id===item.id);
     Object.assign(entry,{state,...extra});
-    if (isPart(item) && state === 'confirmed') captureChanged();
+    if ((isPart(item) || item.wire?.kind === 'stop') && state === 'confirmed') {
+      notifyArchive({store:'outbox', id:item.id});
+      captureChanged();
+    }
   }
   $('listSavedAudio').onclick=async ()=>{
     let items;
     try { items=[...(db ? await readMetadata() : []),...localOnly.map(metadata)]; }
     catch { items=localOnly.map(metadata); }
-    for (const url of exportedUrls.splice(0)) URL.revokeObjectURL(url);
+    for (const url of exportedUrls) URL.revokeObjectURL(url);
+    exportedUrls.clear();
     $('savedAudio').replaceChildren();
     for (const it of items) {
-      if (!it.bytes || !isPart(it)) continue;
+      if (it.audioCleared || !it.bytes || !isPart(it)) continue;
       const li=document.createElement('li'), prepare=document.createElement('button');
+      if (it.id != null) li.dataset.audioId = String(it.id);
       prepare.type='button'; prepare.className='small';
       prepare.textContent=`${it.name} · ${it.bytes} Б`;
       prepare.onclick=async ()=>{
@@ -380,7 +388,7 @@
             : fromDisk(await dbRequest('readonly',s=>s.get(it.id)));
           if (!stored?.blob?.size) throw new Error('Файл недоступен');
           const a=document.createElement('a');
-          a.href=URL.createObjectURL(stored.blob); exportedUrls.push(a.href);
+          a.href=URL.createObjectURL(stored.blob); exportedUrls.add(a.href);
           a.download=it.name; a.textContent=`Скачать ${it.name}`; prepare.replaceWith(a);
         } catch { prepare.textContent='Не прочитано · повторить'; }
       };
@@ -449,6 +457,7 @@
         stored.id=await dbRequest('readwrite',s=>s.add(encoded));
         const entry=metadata(stored);
         storedEntries.push(entry);
+        if (isPart(stored) || stored.wire?.kind === 'stop') notifyArchive({store:'outbox', id:stored.id});
         if(stored.state==='queued') queue.push(entry);
         else { retainedErrors++; log(`Часть ${item.part} пуста. Сведения о пропуске сохранены`); }
       } catch (error) {
@@ -750,10 +759,56 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
   }
   window.meetrecRecording = Object.freeze({
     snapshot: captureSnapshot,
+    async hasClearedPart(id) {
+      const first = captureSnapshot(id)?.parts.find(row => row.part === 1);
+      return first ? Boolean((await dbRequest('readonly', s => s.get(first.id)))?.audioCleared) : false;
+    },
     async readPart(id) {
       const item = await dbRequest('readonly', outbox => outbox.get(id));
       return item && fromDisk(item).blob;
     }
+  });
+
+  function audioWasCleared(ids) {
+    const changed = new Set(ids);
+    for (const row of storedEntries) {
+      if (changed.has(row.id)) row.audioCleared = true;
+    }
+    for (const li of Array.from($('savedAudio').children)) {
+      if (!li.dataset.audioId || !changed.has(Number(li.dataset.audioId))) continue;
+      const link = li.querySelector('a');
+      if (link) { URL.revokeObjectURL(link.href); exportedUrls.delete(link.href); }
+      li.remove();
+    }
+    captureChanged();
+  }
+  const archiveChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('meetrec-audio-archive') : null;
+  function archiveChange(detail) {
+    if (detail.cleared?.length) audioWasCleared(detail.cleared);
+    window.dispatchEvent(new CustomEvent('meetrec:archive-delta', {detail}));
+  }
+  function notifyArchive(detail) {
+    archiveChange(detail);
+    try { archiveChannel?.postMessage(detail); } catch { /* A suspended tab refreshes on return. */ }
+  }
+  if (archiveChannel) archiveChannel.onmessage = event => archiveChange(event.data);
+  window.addEventListener('meetrec:import-saved', ({detail}) => notifyArchive({store:'imports', id:detail}));
+  let archiveModule;
+  function refreshArchive() {
+    if (!$('audioArchive').open || !db) return;
+    archiveModule ??= import('./audio-archive.mjs?v=20261211').then(module =>
+      module.mountAudioArchive(db, ids => notifyArchive({cleared:ids}))
+    ).catch(() => {
+      archiveModule = undefined;
+      $('audioUsage').textContent = 'Не удалось открыть хранилище аудио. Закрой раздел и открой снова';
+      return null;
+    });
+    archiveModule.then(archive => archive?.refresh());
+  }
+  $('audioArchive').addEventListener('toggle', refreshArchive);
+  window.addEventListener('pageshow', refreshArchive);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refreshArchive();
   });
 
   function recorder() {
@@ -939,6 +994,7 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
       finalPending=stored.some(it=>meetingOf(it)===displayedMeeting && it.wire?.kind==='stop');
       retainedErrors=stored.filter(it=>['sending','unknown','rejected','empty'].includes(it.state)).length;
       storageReady=true;
+      refreshArchive();
       $('sQueue').textContent=queue.length;
       if (!reconcileOnPump) restorePendingNotes();
       if (displayedMeeting && !finalPending) {
@@ -953,11 +1009,12 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
       void navigator.storage?.persist?.().catch(()=>false);
     } catch {
       storageError=true;
+      $('audioUsage').textContent='Локальное хранилище аудио недоступно';
       bar('Локальное хранилище недоступно. Запись не началась','err');
     }
   })();
 })();
 </script>
-<script type="module" src="model-setup.mjs?v=20261210"></script>
+<script type="module" src="model-setup.mjs?v=20261211-archive"></script>
 </body>
 </html>
