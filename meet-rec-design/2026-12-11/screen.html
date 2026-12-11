@@ -350,6 +350,11 @@ html[data-layout=compact] { --bg:#f4f6f7; --card:#f4f6f7; --line:#cbd1d5; --soft
   [data-layout=compact] .note-block { order:5 }
   [data-layout=compact] .archive { order:6; margin-top:0 }
 }
+.processing-steps { grid-template-columns:minmax(max-content,.8fr) minmax(max-content,1fr) minmax(max-content,1.4fr) minmax(max-content,.85fr) }
+.processing-steps li span { white-space:nowrap }
+@container(max-width:440px) { .processing-steps { grid-template-columns:repeat(2,minmax(0,1fr)) } }
+main:has(#processingPanel[data-state=error]:not([hidden])) #btn:not(.on) { background:var(--soft); color:var(--text) }
+.processing[data-state=error] #localAudioResume { background:var(--key); color:var(--key-text) }
 </style>
 </head>
 <body>
