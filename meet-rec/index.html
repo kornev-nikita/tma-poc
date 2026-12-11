@@ -92,7 +92,7 @@
   <div class="stat"><b id="sQueue">0</b><span>В очереди</span></div>
 </div>
 <div class="row"><i class="dot" id="dNet"></i><span id="tNet">связь с Telegram: не проверялась</span></div>
-<button type="button" class="row wake" id="wakeRow"><i class="dot" id="dWake"></i><span id="tWake">экран: удержание включится при старте</span></button>
+<button type="button" class="row wake" id="wakeRow"><i class="dot" id="dWake"></i><span id="tWake">экран: удержание при записи и расшифровке</span></button>
 </details>
 <div class="archive">  <details>
     <summary>Журнал записи</summary>
@@ -695,36 +695,108 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
     catch (e) { setDot('dNet', 'tNet', 'bad', `бот не отвечает: ${e.message}`); }
   }
 
-  // Экран не гаснет, пока идёт запись. Safari даёт Wake Lock только прямо в нажатии (28.10.2026 на iPad — NotAllowedError,
-  // когда просили после запроса микрофона), поэтому просим в первой строке обработчика. Не дали — невидимое беззвучное
-  // видео на повторе: пока видео играет, iOS экран не гасит, а беззвучное видео Safari запускает и без нажатия
+  // Recording and transcription can overlap. Either one keeps the same screen lock alive.
+  const wakeActivities = new Set();
+  const wakeVideo = $('nosleep');
   let wakeLock = null;
-  const vid = $('nosleep');
-  const askWake = () => ('wakeLock' in navigator) ? navigator.wakeLock.request('screen').then(l => l, e => e) : Promise.resolve(new Error('NoWakeLock'));
-  const askVideo = () => vid.play().then(() => true, e => e);
-  async function keepAwake(wlP, vidP) {
-    const activeStream = stream;
-    const wl = await wlP;
-    if (!rec || stream !== activeStream) {
-      if (wl && typeof wl.release === 'function') await wl.release();
-      return;
-    }
-    if (wl && typeof wl.release === 'function') {
-      wakeLock = wl; vid.pause();
-      setDot('dWake', 'tWake', 'ok', 'экран не гаснет, пока идёт запись');
-      wl.addEventListener('release', () => { if (rec) { setDot('dWake', 'tWake', 'warn', 'удержание экрана снято — держу видео-заглушкой'); askVideo(); } });
-      return;
-    }
-    const v = await vidP;
-    if (!rec || stream !== activeStream) return;
-    if (v === true) { setDot('dWake', 'tWake', 'ok', 'экран не гаснет (видео-заглушка)'); log(`Wake Lock не дали (${(wl && wl.name) || wl}) — держу экран видео`); }
-    else setDot('dWake', 'tWake', 'bad', 'экран может погаснуть — нажми сюда, чтобы удержать, или поставь автоблокировку «Никогда»');
+  let wakeAttempt = 0;
+  let wakePending = false;
+  const showWake = (kind, message) => setDot('dWake', 'tWake', kind, message);
+  const wantsWake = () => wakeActivities.size > 0 && document.visibilityState === 'visible';
+
+  function stopWake() {
+    ++wakeAttempt;
+    wakePending = false;
+    const previous = wakeLock;
+    wakeLock = null;
+    if (previous) void Promise.resolve(previous.release()).catch(() => {});
+    wakeVideo.pause();
   }
-  $('wakeRow').onclick = () => { if (rec) keepAwake(askWake(), askVideo()); };
+
+  async function videoFallback(attempt, playback) {
+    const playing = await playback;
+    if (attempt !== wakeAttempt || !wantsWake()) {
+      if (!wantsWake() || wakeLock) wakeVideo.pause();
+      return;
+    }
+    showWake(playing && !wakeVideo.paused ? 'ok' : 'warn',
+      playing && !wakeVideo.paused ? 'экран удерживается с помощью видео' : 'экран может погаснуть · нажми, чтобы удержать');
+  }
+
+  function playWakeVideo() {
+    try { return wakeVideo.play().then(() => true, () => false); }
+    catch { return Promise.resolve(false); }
+  }
+
+  async function requestWake() {
+    if (!wantsWake() || wakePending || (wakeLock && !wakeLock.released)) return;
+    const attempt = ++wakeAttempt;
+    wakePending = true;
+    // Start both requests inside the interaction, before microphone permission, model loading or file I/O.
+    let nativeRequest;
+    try { nativeRequest = navigator.wakeLock?.request('screen'); }
+    catch { /* Use the inline video when the native API is unavailable. */ }
+    const playback = playWakeVideo();
+    let lock;
+    try { lock = await nativeRequest; }
+    catch { /* Safari may decline the native request. */ }
+    if (attempt !== wakeAttempt || !wantsWake()) {
+      if (lock) void Promise.resolve(lock.release()).catch(() => {});
+      if (!wantsWake() || wakeLock) wakeVideo.pause();
+      return;
+    }
+    wakePending = false;
+    if (!lock || lock.released) {
+      await videoFallback(attempt, playback);
+      return;
+    }
+    wakeLock = lock;
+    wakeVideo.pause();
+    showWake('ok', 'экран удерживается');
+    lock.addEventListener('release', () => {
+      if (wakeLock !== lock) return;
+      wakeLock = null;
+      if (wantsWake()) void videoFallback(++wakeAttempt, playWakeVideo());
+    }, { once: true });
+  }
+
+  function setWakeActivity(activity, active) {
+    if (active) {
+      wakeActivities.add(activity);
+      void requestWake();
+    } else if (wakeActivities.delete(activity) && !wakeActivities.size) {
+      stopWake();
+      showWake('', 'экран: удержание снято');
+    }
+  }
+
+  $('localModel').addEventListener('meetrec:stage', ({detail}) => {
+    if (detail.keepScreenOn) setWakeActivity('transcription', detail.state === 'start');
+  });
+  // The native Files sheet can consume Safari's user activation. Start on the
+  // tap, then transfer ownership to the import's synchronous 'start' event.
+  let pickerTimeout;
+  function endPickerWake() {
+    clearTimeout(pickerTimeout);
+    setWakeActivity('file-picker', false);
+  }
+  $('localAudioPick').addEventListener('click', () => {
+    clearTimeout(pickerTimeout);
+    setWakeActivity('file-picker', true);
+    pickerTimeout = setTimeout(endPickerWake, 30_000);
+  }, { capture: true });
+  $('localAudioFile').addEventListener('change', () => queueMicrotask(endPickerWake));
+  $('localAudioFile').addEventListener('cancel', endPickerWake);
+  $('wakeRow').onclick = () => { void requestWake(); };
   document.addEventListener('visibilitychange', () => {
-    if (!rec) return;
-    if (document.visibilityState === 'visible') { log('страница снова на экране'); if (!wakeLock || wakeLock.released) keepAwake(askWake(), askVideo()); }
-    else log('страница ушла с экрана — запись может встать');
+    if (!wakeActivities.size) return;
+    if (document.visibilityState === 'visible') {
+      void requestWake();
+    } else {
+      stopWake();
+      showWake('warn', 'удержание экрана приостановлено');
+      if (rec) log('страница ушла с экрана — запись может встать');
+    }
   });
   window.addEventListener('beforeunload', e => { if (rec || closing || queue.length || pendingWrites || localOnly.length) { e.preventDefault(); e.returnValue = ''; } });
 
@@ -796,7 +868,7 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
   let archiveModule;
   function refreshArchive() {
     if (!$('audioArchive').open || !db) return;
-    archiveModule ??= import('./audio-archive.mjs?v=20261211').then(module =>
+    archiveModule ??= import('./audio-archive.mjs?v=20261211-wake').then(module =>
       module.mountAudioArchive(db, ids => notifyArchive({cleared:ids}))
     ).catch(() => {
       archiveModule = undefined;
@@ -874,7 +946,7 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
     titleField.disabled = true;
     clearTimeout(titleTimer);
     recordingTarget=destination(settings);
-    const wlP = askWake(), vidP = askVideo();  // в самом нажатии — до любого await
+    setWakeActivity('recording', true);
     setCaptureSettingsLocked(true);
     $('btn').disabled = true; $('btn').textContent = 'Жду микрофон…';
     try {
@@ -884,7 +956,7 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
       titleField.disabled = false; refreshTitlePlaceholder();
       log(`нет доступа к микрофону: ${e.name}`); $('btn').disabled = false; $('btn').textContent = 'Начать запись';
       bar(`Нет доступа к микрофону (${e.name}) — разреши его Safari: «аА» в адресной строке → настройки сайта`, 'err');
-      wlP.then(l => l && typeof l.release === 'function' && l.release()); vid.pause(); return;
+      setWakeActivity('recording', false); return;
     }
     const d = new Date(); meetId = `meet_${stamp(d)}${pad(d.getSeconds())}_${uid().replace(/-/g,'').slice(0,8)}`; part = 0; mono0 = performance.now();
     const previousMeeting = displayedMeeting;
@@ -901,8 +973,7 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
       titleField.disabled = false; refreshTitlePlaceholder();
       $('btn').disabled = false;
       $('btn').textContent = 'Начать запись';
-      wlP.then(lock => lock?.release?.()).catch(() => {});
-      vid.pause();
+      setWakeActivity('recording', false);
       bar('Не удалось начать запись. Проверь микрофон и попробуй снова', 'err');
       return;
     }
@@ -926,7 +997,6 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
       }
     };
     meter();
-    void keepAwake(wlP, vidP).catch(() => {});
     $('btn').textContent = 'Стоп'; $('btn').classList.add('on'); $('btn').disabled = false;
     log(`запись ${meetId}, формат ${mime || 'по умолчанию'}`);
   }
@@ -944,9 +1014,7 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
     captureChanged();
     stream.getTracks().forEach(t => t.stop());
     if (ac) { ac.close(); ac = null; }
-    if (wakeLock) { wakeLock.release(); wakeLock = null; }
-    vid.pause();
-    setDot('dWake', 'tWake', '', 'экран: удержание снято');
+    setWakeActivity('recording', false);
     bar('Завершаю запись — не закрывай страницу', '');
     $('btn').textContent = 'Начать запись'; $('btn').classList.remove('on'); $('lvl').style.width = '0';
     titleField.disabled = false; refreshTitlePlaceholder();
@@ -1015,6 +1083,6 @@ MEETREC_CHUNK_V1 ${JSON.stringify(meta)}`);
   })();
 })();
 </script>
-<script type="module" src="model-setup.mjs?v=20261211-archive"></script>
+<script type="module" src="model-setup.mjs?v=20261211-wake"></script>
 </body>
 </html>

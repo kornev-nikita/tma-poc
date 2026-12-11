@@ -1,5 +1,5 @@
 import { modelStorageLock } from './model-storage.mjs?v=20261211-archive';
-import { actionLock, openStore } from './ipad-import.mjs?v=20261211-archive';
+import { actionLock, openStore } from './ipad-import.mjs?v=20261211-wake';
 
 async function readableFileSize(file) {
   if (!file?.size) return 0;

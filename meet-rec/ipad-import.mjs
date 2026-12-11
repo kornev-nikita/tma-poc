@@ -484,7 +484,7 @@ export function mountImport(section, ensureModel) {
       resume.hidden = true;
     }
     captureChanged();
-    section.dispatchEvent(new CustomEvent('meetrec:stage', { detail: { state: 'start' } }));
+    section.dispatchEvent(new CustomEvent('meetrec:stage', { detail: { state: 'start', keepScreenOn: Boolean(name) } }));
     try { await action(); }
     catch (error) {
       const detail = error instanceof TelegramRejection
@@ -495,7 +495,7 @@ export function mountImport(section, ensureModel) {
         state: 'error', detail: detail || 'Сохранённую запись можно обработать повторно'
       });
     } finally {
-      section.dispatchEvent(new CustomEvent('meetrec:stage', { detail: { state: 'stop' } }));
+      section.dispatchEvent(new CustomEvent('meetrec:stage', { detail: { state: 'stop', keepScreenOn: Boolean(name) } }));
       busy = pick.disabled = resume.disabled = catalog.disabled = false;
       panel.finish();
       resume.hidden = !latestRecord || Boolean(latestRecord.transcriptId || latestRecord.uncertain);
