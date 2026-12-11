@@ -3,7 +3,7 @@
 <head>
 <meta name="robots" content="noindex,nofollow">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-PrE67tICrIxqUS8TDKVgU7kkeBQfMUNV52bi3vWtTFw='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-rdcHox6NTgHgyvNxiTGi4EJtLyrp9/rTI+VvL0tULMs='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#ffffff">
@@ -355,6 +355,14 @@ html[data-layout=compact] { --bg:#f4f6f7; --card:#f4f6f7; --line:#cbd1d5; --soft
 @container(max-width:440px) { .processing-steps { grid-template-columns:repeat(2,minmax(0,1fr)) } }
 main:has(#processingPanel[data-state=error]:not([hidden])) #btn:not(.on) { background:var(--soft); color:var(--text) }
 .processing[data-state=error] #localAudioResume { background:var(--key); color:var(--key-text) }
+.rec > .text-key { grid-column:1/-1; justify-self:start }
+@media(max-width:420px) {
+  [data-layout=compact] .rec:has(.capture-command:not([hidden])) { grid-template-columns:minmax(0,1fr) auto }
+  [data-layout=compact] .rec:has(.capture-command:not([hidden])) .transport-keys { display:contents }
+  [data-layout=compact] .rec:has(.capture-command:not([hidden])) .record-readout { grid-row:2; grid-column:1 }
+  [data-layout=compact] .rec:has(.capture-command:not([hidden])) #btn { grid-row:2; grid-column:2 }
+  [data-layout=compact] .capture-command:not([hidden]) { grid-column:1/-1; width:100%; min-width:0; margin-top:6px; overflow-wrap:anywhere }
+}
 </style>
 </head>
 <body>
@@ -450,6 +458,7 @@ main:has(#processingPanel[data-state=error]:not([hidden])) #btn:not(.on) { backg
 
   <details id="cfg">
     <summary>Настройки</summary>
+    <p id="settingsRecording" class="hint" hidden>Настройки можно изменить после остановки записи</p>
     <p class="hint">В демо можно проверить интерфейс. Звук и сообщения остаются на устройстве, подключение бота отключено</p>
   </details>
 </div></div></div></main>
@@ -515,77 +524,219 @@ main:has(#processingPanel[data-state=error]:not([hidden])) #btn:not(.on) { backg
   const params = new URLSearchParams(location.search);
   const tablet = params.get('device') === 'ipad';
   const panel = $('processingPanel');
-  const log = line => { const li=document.createElement('li'); li.textContent=line; $('log').prepend(li); };
-  let running=false, elapsed=0, capture=false, processed=false, model=true, error=false, job=0, notes=0;
-  let clockTimer;
-  const title = () => $('meetingTitle').value.trim() || 'Пример встречи';
-  function time(n) { return String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0'); }
-  function bar(text, cls='') { $('barText').textContent=text; $('bar').className='show '+cls; }
-  function resetBar() { $('bar').className=''; }
-  function clock() { $('clock').textContent=time(elapsed); $('lvl').style.width=running ? (26+(elapsed*17)%64)+'%' : '0'; }
-  function state() {
-    $('meetingTitle').disabled=running;
-    $('btn').classList.toggle('on',running);
-    $('btn').textContent=running?'Стоп':'Начать запись';
-    document.querySelector('.rec').classList.toggle('recording',running);
-    $('captureState').textContent=running?'Идёт запись':capture?'Запись завершена':'Ожидание';
-    $('audioJump').hidden=!capture||running;
-    $('captureTranscribe').hidden=!tablet||!capture;
-    $('captureTranscribe').disabled=processed||Boolean(job);
-    $('captureTranscribe').textContent=processed?'Транскрипция готова':'Транскрибировать локально';
-    $('tWake').textContent=running?'Экран активен во время записи':'Экран будет удерживаться при записи';
-    $('dWake').className='dot '+(running?'ok':'');
-    $('tNet').textContent='Тестовый режим · без отправки'; $('dNet').className='dot';
-    $('localModel').hidden=!tablet; $('localModelStatus').textContent=model?'Модель сохранена на iPad':'Модель готова к демонстрации';
-    $('localModelLoad').hidden=model; $('localImportActions').hidden=!model;
-    clock();
+  const recordings = [];
+  let current = null, recording = false, startedAt = 0, clockTimer = 0;
+  let offline = false, job = null, jobTimer = 0;
+
+  function time(total) {
+    const mins = Math.floor(total / 60), secs = String(total % 60).padStart(2, '0');
+    return mins < 60 ? String(mins).padStart(2, '0') + ':' + secs :
+      Math.floor(mins / 60) + ':' + String(mins % 60).padStart(2, '0') + ':' + secs;
   }
-  function begin(seconds=0) {
-    clearInterval(clockTimer); clearInterval(job); job=0;
-    running=capture=true; processed=error=false; elapsed=seconds; resetBar();
-    panel.hidden=true; $('localAudioResume').hidden=true; $('localAudioLink').hidden=true;
-    $('sParts').textContent='1'; $('sSent').textContent='0'; $('sQueue').textContent='0';
-    clockTimer=setInterval(()=>{elapsed++;clock();},1000);log('Начата демонстрационная запись');state();
+  function title() { return $('meetingTitle').value.trim() || 'Пример встречи'; }
+  function log(message) {
+    const li = document.createElement('li');
+    li.textContent = message;
+    li.style.whiteSpace = 'pre-wrap';
+    $('log').prepend(li);
+  }
+  function bar(message = '', state = '') {
+    $('barText').textContent = message;
+    $('bar').className = message ? 'show ' + state : '';
+  }
+  function createRecording(seconds, total, sent) {
+    const item = {name:title(), seconds, total, sent, transcribed:false};
+    recordings.push(item);
+    current = item;
+    return item;
+  }
+  function updateClock() {
+    if (recording) {
+      current.seconds = Math.floor((performance.now() - startedAt) / 1000);
+      current.total = 1 + Math.floor(current.seconds / 60);
+      if (!offline) current.sent = current.total - 1;
+    }
+    const seconds = current?.seconds || 0;
+    $('clock').textContent = time(seconds);
+    $('clock').classList.toggle('long', seconds >= 3600);
+    $('lvl').style.width = recording ? (26 + seconds * 17 % 64) + '%' : '0';
+    $('sParts').textContent = String(current?.total || 0);
+    $('sSent').textContent = String(current?.sent || 0);
+    $('sQueue').textContent = String(recordings.reduce((sum, item) =>
+      sum + Math.max(0, item.total - item.sent - Number(item === current && recording)), 0));
+  }
+  function busy() { return job?.phase === 'working' || job?.phase === 'waiting'; }
+  function render() {
+    updateClock();
+    $('meetingTitle').disabled = recording;
+    $('btn').classList.toggle('on',recording);
+    $('btn').textContent = recording ? 'Стоп' : 'Начать запись';
+    document.querySelector('.rec').classList.toggle('recording',recording);
+    $('captureState').textContent = recording ? 'Идёт запись' : current ? 'Запись завершена' : 'Ожидание';
+    $('audioJump').hidden = !current || recording;
+    $('captureTranscribe').hidden = !tablet || !current;
+    const failedCapture = current && job?.capture === current && job.phase === 'error';
+    $('captureTranscribe').disabled = Boolean(busy() || current?.transcribed || failedCapture);
+    $('captureTranscribe').textContent = current?.transcribed ? 'Транскрипция готова' :
+      failedCapture ? 'Обработка прервана' : busy() && job.capture === current ? 'Транскрипция включена' : 'Транскрибировать локально';
+    $('localModel').hidden = !tablet;
+    $('localModelStatus').textContent = 'Модель сохранена на iPad';
+    $('localModelLoad').hidden = true;
+    $('localImportActions').hidden = false;
+    for (const control of [$('localAudioPick'), $('catalogPick'), ...$('catalogRecordings').querySelectorAll('button'), ...$('savedAudio').querySelectorAll('button')]) control.disabled = busy();
+    $('tWake').textContent = recording ? 'Экран активен во время записи' : 'Экран будет удерживаться при записи';
+    $('dWake').className = 'dot ' + (recording ? 'ok' : '');
+    $('tNet').textContent = offline ? 'Нет связи · аудио сохранено на устройстве' : 'Тестовый режим · без отправки';
+    $('dNet').className = offline ? 'dot warn' : 'dot';
+    restoreNetwork.hidden = !offline;
+  }
+  function begin(seconds = 0) {
+    if (recording) return;
+    if (current && job?.capture === current && job.phase === 'done') { job = null; panel.hidden = true; }
+    createRecording(seconds, 1, 0);
+    recording = true;
+    startedAt = performance.now() - seconds * 1000;
+    clockTimer = setInterval(updateClock, 400);
+    if (!offline) bar();
+    log('Начата демонстрационная запись');
+    render();
   }
   function stop() {
-    running=false;clearInterval(clockTimer);
-    $('sSent').textContent=$('sParts').textContent;
-    log('Запись завершена'); bar('Демонстрационная запись завершена','done'); state();
+    if (!recording) return;
+    updateClock();
+    recording = false;
+    clearInterval(clockTimer);
+    if (!offline) current.sent = current.total;
+    log('Запись завершена');
+    bar(offline ? 'Нет связи. Локальная копия сохранена' : 'Демонстрационная запись завершена', offline ? 'err' : 'done');
+    if (job?.capture === current && job.phase === 'waiting') advance();
+    render();
   }
-  function progress(value, failed=false, name=title()) {
-    panel.hidden=false; panel.dataset.state=failed?'error':value===100?'done':'working';
-    $('processingTitle').textContent=name;
-    $('processingPhase').textContent=failed?'Распознавание прервалось':value===100?'Расшифровка готова':'Распознаю речь на iPad';
-    $('processingTime').textContent=time(Math.floor(value/4));
-    $('processingOverall').hidden=false; $('processingOverallLabel').textContent='Обработано '+Math.floor(value/25)+' из 4 частей';
-    $('processingPercent').textContent=value+' %'; $('processingOverallBar').value=value; $('processingOverallBar').max=100;
-    $('processingDetail').textContent=failed?'Аудио сохранено. Можно продолжить с последней части':value===100?'Демонстрационный результат сохранён':'Обрабатываю фрагмент записи';
-    [...panel.querySelectorAll('li')].forEach((li,i)=>{li.dataset.state=value===100||i<2?'complete':'pending';li.removeAttribute('aria-current'); if(i===2&&value<100)li.setAttribute('aria-current','step');});
-    $('localAudioResume').hidden=!failed; $('localAudioResume').textContent='Продолжить обработку';$('localAudioLink').hidden=true;
-    error=failed; processed=value===100;state();
+  function showJob() {
+    if (!job) return;
+    const live = job.capture && job.capture === current && recording;
+    panel.hidden = false;
+    panel.dataset.state = job.phase;
+    $('processingTitle').textContent = job.name;
+    $('processingPhase').textContent = {error:'Распознавание прервалось', done:'Расшифровка готова', waiting:'Жду следующий фрагмент', working:'Распознаю речь на iPad'}[job.phase];
+    $('processingTime').textContent = time(Math.floor(job.percent / 4));
+    $('processingOverall').hidden = false;
+    const count = job.percent / 25;
+    $('processingOverallLabel').textContent = live ? 'Готово фрагментов: ' + count + ' · запись продолжается' : 'Обработано ' + count + ' из 4 частей';
+    $('processingPercent').textContent = live ? '' : job.percent + ' %';
+    $('processingOverallBar').hidden = Boolean(live);
+    $('processingOverallBar').max = 100;
+    $('processingOverallBar').value = job.percent;
+    $('processingDetail').textContent = {error:'Аудио сохранено. Можно продолжить с последней части',done:'Демонстрационный результат сохранён',waiting:'После остановки будет обработана последняя часть',working:'Обрабатываю фрагмент записи'}[job.phase];
+    [...panel.querySelectorAll('li')].forEach((li,i) => {
+      li.dataset.state = job.phase === 'done' || i < 2 ? 'complete' : 'pending';
+      if (i === 2 && job.phase !== 'done') li.setAttribute('aria-current','step');
+      else li.removeAttribute('aria-current');
+    });
+    $('localAudioResume').hidden = job.phase !== 'error';
+    $('localAudioResume').textContent = 'Продолжить обработку';
+    $('localAudioLink').hidden = true;
+    render();
   }
-  function process(name=title(),start=0) {
-    if(job)clearInterval(job); resetBar(); let pc=start; progress(pc,false,name);
-    job=setInterval(()=>{pc+=25;if(pc>=100){clearInterval(job);job=0;}progress(Math.min(100,pc),false,name);},850);
-    state();panel.scrollIntoView({block:'nearest'});
+  function advance() {
+    if (job.capture && job.capture === current && recording && job.percent >= 75) {
+      job.phase = 'waiting';
+    } else {
+      job.percent = Math.min(100, job.percent + 25);
+      job.phase = job.percent === 100 ? 'done' : 'working';
+      if (job.phase === 'done') {
+        clearInterval(jobTimer);
+        if (job.capture) job.capture.transcribed = true;
+      }
+    }
+    showJob();
   }
-  $('btn').onclick=()=>running?stop():begin();
-  $('processingJump').onclick=()=>{$('localAudioResume').focus();panel.scrollIntoView({block:'center'});};
-  $('audioJump').onclick=()=>{$('audioArchive').open=true;$('listSavedAudio').click();$('audioArchive').scrollIntoView({block:'center'});};
-  $('openSettings').onclick=()=>{$('cfg').open=true;$('cfg').querySelector('summary').focus();$('cfg').scrollIntoView({block:'center'});};
-  $('noteBtn').onclick=()=>{if(!$('noteText').value.trim())return;notes++;$('noteText').value='';$('noteStatus').textContent=running?'Заметка сохранена в демо · '+time(elapsed):'Заметка сохранена в демо вне записи';log('Сохранена заметка '+notes);};
-  $('noteText').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('noteBtn').click();}};
-  $('localModelLoad').onclick=()=>{model=true;state();};
-  $('captureTranscribe').onclick=()=>process();
-  $('localAudioResume').onclick=()=>process($('processingTitle').textContent,25);
-  $('catalogPick').onclick=()=>{const ul=$('catalogRecordings');ul.hidden=!ul.hidden;if(ul.children.length)return;const li=document.createElement('li'),b=document.createElement('button');b.className='small';b.textContent='Пример встречи · Mac';b.onclick=()=>{ul.hidden=true;process('Пример встречи · Mac');};li.append(b);ul.append(li);};
-  $('localAudioPick').onclick=()=>process('Пример из Files.m4a');
-  $('listSavedAudio').onclick=()=>{$('savedAudio').replaceChildren();const li=document.createElement('li');li.textContent=capture?'Демонстрационная часть · '+time(elapsed):'Сохранённых частей пока нет';$('savedAudio').append(li);};
-  state();
+  function process(name, capture = null, percent = 0) {
+    if (busy()) return;
+    if (job?.phase === 'error' && job.capture) job.capture.resumePercent = job.percent;
+    if (capture && Number.isFinite(capture.resumePercent)) {
+      percent = capture.resumePercent;
+      delete capture.resumePercent;
+    }
+    job = {name, capture, percent, phase:'working'};
+    if ($('audioArchive').open) $('listSavedAudio').click();
+    showJob();
+    jobTimer = setInterval(advance,850);
+    panel.scrollIntoView({block:'nearest'});
+  }
+  const restoreNetwork = document.createElement('button');
+  restoreNetwork.type = 'button';
+  restoreNetwork.className = 'text-key';
+  restoreNetwork.textContent = 'Показать восстановление связи';
+  restoreNetwork.hidden = true;
+  $('bar').after(restoreNetwork);
+  restoreNetwork.onclick = () => {
+    offline = false;
+    for (const item of recordings) item.sent = item.total - Number(item === current && recording);
+    log('Связь восстановлена, очередь пуста');
+    bar('Демонстрационная очередь доставлена','done');
+    render();
+  };
+  $('btn').onclick = () => recording ? stop() : begin();
+  $('processingJump').onclick = () => { $('localAudioResume').focus(); panel.scrollIntoView({block:'center'}); };
+  $('audioJump').onclick = () => { $('audioArchive').open=true; $('listSavedAudio').click(); $('audioArchive').scrollIntoView({block:'center'}); };
+  $('openSettings').onclick = () => { $('cfg').open=true; $('cfg').querySelector('summary').focus(); $('cfg').scrollIntoView({block:'center'}); };
+  $('noteBtn').onclick = () => {
+    const text = $('noteText').value;
+    if (!text.trim()) return;
+    updateClock();
+    const status = recording ? 'Заметка сохранена в демо · ' + time(current.seconds) : 'Заметка сохранена в демо вне записи';
+    log(status + '\n' + text);
+    $('noteText').value = '';
+    $('noteStatus').textContent = status;
+  };
+  $('noteText').onkeydown = e => { if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('noteBtn').click();} };
+  $('captureTranscribe').onclick = () => { if (current) process(current.name,current); };
+  $('localAudioResume').onclick = () => { if (job?.phase === 'error') process(job.name,job.capture,job.percent); };
+  $('catalogPick').onclick = () => {
+    const ul = $('catalogRecordings');
+    ul.hidden = !ul.hidden;
+    if (ul.children.length) return;
+    const li=document.createElement('li'), button=document.createElement('button');
+    button.className='small'; button.textContent='Пример встречи · Mac';
+    button.onclick=()=>{ if (!busy()) { ul.hidden=true;process('Пример встречи · Mac'); } };
+    li.append(button);ul.append(li);
+  };
+  $('localAudioPick').onclick = () => process('Пример из Files.m4a');
+  $('listSavedAudio').onclick = () => {
+    const list=$('savedAudio');list.replaceChildren();
+    for (const item of recordings.filter(item=>item!==current||!recording).reverse()) {
+      const row=document.createElement('li');
+      row.textContent=item.name+' · '+time(item.seconds);
+      if (tablet && Number.isFinite(item.resumePercent)) {
+        const resume=document.createElement('button');
+        resume.type='button';
+        resume.className='small';
+        resume.textContent='Продолжить обработку';
+        resume.disabled=busy();
+        resume.onclick=()=>process(item.name,item,item.resumePercent);
+        row.append(' ',resume);
+      }
+      list.append(row);
+    }
+    if (!list.children.length) { const row=document.createElement('li');row.textContent='Сохранённых частей пока нет';list.append(row); }
+  };
+  render();
   switch(params.get('scene')) {
     case 'recording':begin(83);break;
-    case 'processing':capture=true;elapsed=128;state();if(tablet)process(title(),25);else{$('sParts').textContent='3';$('sSent').textContent='2';$('sQueue').textContent='1';bar('Отправляю часть 3 из 3');}break;
-    case 'error':capture=true;elapsed=128;state();if(tablet){progress(25,true);panel.scrollIntoView({block:'nearest'});}else{$('sParts').textContent='2';$('sSent').textContent='1';$('sQueue').textContent='1';$('dNet').className='dot warn';$('tNet').textContent='Нет связи · аудио сохранено на устройстве';bar('Нет связи. Локальная копия сохранена','err');}break;
+    case 'processing':
+      createRecording(128,3,2);render();
+      if(tablet)process(title(),current,25);
+      else {
+        const sample=current;bar('Отправляю часть 3 из 3');
+        setTimeout(()=>{sample.sent=sample.total;if(sample===current)bar('Демонстрационная очередь доставлена','done');render();},2200);
+      }
+      break;
+    case 'error':
+      createRecording(128,2,tablet?2:1);
+      if(tablet){job={name:title(),capture:current,percent:25,phase:'error'};showJob();panel.scrollIntoView({block:'nearest'});}
+      else{offline=true;render();bar('Нет связи. Локальная копия сохранена','err');}
+      break;
   }
 })();
 </script>

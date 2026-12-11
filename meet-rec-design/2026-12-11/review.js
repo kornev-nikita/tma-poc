@@ -14,10 +14,14 @@ function setLayout(name) {
 function navigate() {
   document.body.dataset.device = device;
   for (const button of deviceButtons) button.setAttribute('aria-pressed', String(button.dataset.device === device));
-  frame.src = 'screen.html?' + new URLSearchParams({device, scene:scene.value, layout, rev:'minimal-3'});
+  frame.src = 'screen.html?' + new URLSearchParams({device, scene:scene.value, layout, rev:'minimal-qa2'});
 }
 for (const button of layoutButtons) button.onclick = () => setLayout(button.dataset.layout);
-for (const button of deviceButtons) button.onclick = () => {device=button.dataset.device; navigate();};
+for (const button of deviceButtons) button.onclick = () => {
+  if (device === button.dataset.device) return;
+  device = button.dataset.device;
+  navigate();
+};
 scene.onchange = navigate;
 frame.addEventListener('load', () => setLayout(layout));
 setLayout(layout);
