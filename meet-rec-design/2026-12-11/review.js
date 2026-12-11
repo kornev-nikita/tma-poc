@@ -1,16 +1,24 @@
 const frame = document.querySelector('iframe');
 const scene = document.querySelector('#scene');
-const buttons = [...document.querySelectorAll('[data-device]')];
-const initial = new URLSearchParams(location.search).get('device');
-let device = ['ipad','iphone'].includes(initial) ? initial : (Math.min(screen.width, screen.height) >= 700 ? 'ipad' : 'iphone');
-function show() {
-  document.body.dataset.device = device;
-  for (const button of buttons) button.setAttribute('aria-pressed', String(button.dataset.device === device));
-  frame.src = 'screen.html?device=' + device + '&scene=' + scene.value;
+const deviceButtons = [...document.querySelectorAll('button[data-device]')];
+const layoutButtons = [...document.querySelectorAll('button[data-layout]')];
+const params = new URLSearchParams(location.search);
+let device = ['ipad', 'iphone'].includes(params.get('device')) ? params.get('device') :
+  (Math.min(screen.width, screen.height) >= 700 ? 'ipad' : 'iphone');
+let layout = ['focus', 'notebook', 'compact'].includes(params.get('layout')) ? params.get('layout') : 'focus';
+function setLayout(name) {
+  layout = name;
+  for (const button of layoutButtons) button.setAttribute('aria-pressed', String(button.dataset.layout === layout));
+  frame.contentWindow?.postMessage({type:'meetrec-layout',layout}, '*');
 }
-for (const button of buttons) button.onclick = () => {
-  device = button.dataset.device;
-  show();
-};
-scene.onchange = show;
-show();
+function navigate() {
+  document.body.dataset.device = device;
+  for (const button of deviceButtons) button.setAttribute('aria-pressed', String(button.dataset.device === device));
+  frame.src = 'screen.html?' + new URLSearchParams({device, scene:scene.value, layout, rev:'minimal-3'});
+}
+for (const button of layoutButtons) button.onclick = () => setLayout(button.dataset.layout);
+for (const button of deviceButtons) button.onclick = () => {device=button.dataset.device; navigate();};
+scene.onchange = navigate;
+frame.addEventListener('load', () => setLayout(layout));
+setLayout(layout);
+navigate();
